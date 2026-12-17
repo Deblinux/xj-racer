@@ -1,0 +1,21 @@
+[package]
+name = "xj_racer"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+# Versione stabile 0.4.x con audio procedurale (WAV generati in memoria)
+macroquad = { version = "0.4.13", default-features = false, features = ["audio"] }
+
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+opt-level = 3
+lto = false
+codegen-units = 16
+incremental = true
+
+[[bin]]
+name = "main_2"
+path = "src/main_2.rs"
