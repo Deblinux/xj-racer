@@ -3348,21 +3348,118 @@ fn is_village_level(d: &LevelData) -> bool {
     d.name == VILLAGE_LEVEL
 }
 
+const VALLEY_LEVEL: &str = "Valle sul lago - Sterrato";
+
+fn is_valley_level(d: &LevelData) -> bool {
+    d.name == VALLEY_LEVEL
+}
+
+const RALLY_LEVEL: &str = "Rally di campagna - Guadi e pozzanghere";
+
+fn is_rally_level(d: &LevelData) -> bool {
+    d.name == RALLY_LEVEL
+}
+
+const FORD_LEN: usize = 10; // segmenti di ogni guado
+const SPLASH_TAIL: usize = 12; // segmenti per cui lo spruzzo resta visibile dopo l'acqua
+
+/// Acqua sul rally al segmento `i`: (bordo sinistro, bordo destro, guado) in semilarghezze strada.
+fn rally_water(i: usize, len: usize) -> Option<(f32, f32, bool)> {
+    if (1..=3).any(|k| (len * k / 4..len * k / 4 + FORD_LEN).contains(&i)) {
+        return Some((-1.10, 1.10, true)); // ruscello da una staccionata all'altra
+    }
+    if i > 20 && i % 29 < 3 {
+        let c = [-0.45f32, 0.40, 0.0][(i / 29) % 3];
+        return Some((c - 0.24, c + 0.24, false));
+    }
+    None
+}
+
+/// Spruzzo di un'auto in `x` al segmento `i`: (intensita' 0..1, guado).
+fn rally_splash(i: usize, len: usize, x: f32) -> Option<(f32, bool)> {
+    (0..SPLASH_TAIL).find_map(|back| {
+        let (a, b, ford) = rally_water((i + len - back) % len, len)?;
+        (x + 0.17 > a && x - 0.17 < b).then(|| (1.0 - back as f32 / SPLASH_TAIL as f32, ford))
+    })
+}
+
+/// Chiazza organica: `s0..s1` e' il tratto (0..1) dell'intera chiazza coperto da questo segmento,
+/// cosi' i segmenti consecutivi compongono un unico ovale irregolare in prospettiva.
+/// `colors` = (bordo bagnato, interno, riflesso); `alpha` sfuma con la nebbia.
+fn draw_puddle(p: &Proj, n: usize, c: f32, half: f32, (s0, s1): (f32, f32), seed: usize, colors: (Color, Color, Color), alpha: f32) {
+    let fade = |k: Color| Color::new(k.r, k.g, k.b, k.a * alpha);
+    let ph = (seed % 97) as f32;
+    // (centro, semilarghezza interna, semilarghezza col bordo) alla posizione s
+    let shape = |s: f32| {
+        let oval = (4.0 * s * (1.0 - s)).max(0.0).sqrt();
+        let lobes = 1.0 + 0.20 * (s * 11.0 + ph).sin() + 0.12 * (s * 23.0 + ph * 1.7).sin();
+        let cx = c + half * 0.22 * (s * 6.3 + ph).sin();
+        let w = half * oval * lobes;
+        (cx, w * 0.86, w * 1.08 + 0.05 * oval.sqrt())
+    };
+    let at = |u: f32, t: f32| (lerp(p.x1 + u * p.w1, p.x2 + u * p.w2, t), lerp(p.y1, p.y2, t));
+    let steps = if n < 20 { 4 } else if n < 45 { 2 } else { 1 };
+    for k in 0..steps {
+        let (t0, t1) = (k as f32 / steps as f32, (k + 1) as f32 / steps as f32);
+        let (a, b) = (shape(lerp(s0, s1, t0)), shape(lerp(s0, s1, t1)));
+        quad(at(a.0 - a.2, t0), at(a.0 + a.2, t0), at(b.0 + b.2, t1), at(b.0 - b.2, t1), fade(colors.0));
+        quad(at(a.0 - a.1, t0), at(a.0 + a.1, t0), at(b.0 + b.1, t1), at(b.0 - b.1, t1), fade(colors.1));
+        // riflessi spezzati: piccole schegge inclinate, non su tutte le fettine
+        let h = (seed + k * 7 + (s0 * 31.0) as usize) % 5;
+        if n < 45 && h < 2 {
+            let w = a.1.min(b.1);
+            let u = a.0 + w * (h as f32 * 0.7 - 0.55);
+            let tm = lerp(t0, t1, 0.5);
+            let th = (t1 - t0) * 0.12;
+            let (l, r) = (at(u, tm - th), at(u + w * 0.42, tm + th));
+            draw_triangle(vec2(l.0, l.1), vec2(r.0, r.1), vec2(lerp(l.0, r.0, 0.55), lerp(l.1, r.1, 0.55) - (p.y1 - p.y2) * 0.04), fade(colors.2));
+        }
+    }
+}
+
+fn water_colors() -> (Color, Color, Color) {
+    (Color::new(0.13, 0.11, 0.09, 0.45), Color::new(0.38, 0.47, 0.56, 0.68), Color::new(0.84, 0.90, 0.96, 0.55))
+}
+
+/// Gocce dalle due ruote: pochi cerchi, nessuna particella in memoria. `cw` = larghezza auto a schermo.
+fn draw_splash(cx: f32, by: f32, cw: f32, strength: f32, ford: bool, alpha: f32) {
+    let (drops, size) = if ford { (8, 1.5f32) } else { (5, 1.0) };
+    let t = get_time() as f32;
+    for &side in [-1.0f32, 1.0].iter() {
+        for k in 0..drops {
+            let ph = (t * 2.3 + k as f32 / drops as f32).fract();
+            let x = cx + side * cw * (0.36 + (0.10 + 0.04 * (k % 3) as f32) * ph * size);
+            let y = by - cw * 0.34 * size * strength * (ph * (1.0 - ph) * 4.0) * (0.6 + 0.2 * (k % 3) as f32);
+            let a = 0.75 * (1.0 - ph * 0.7) * strength * alpha;
+            draw_circle(x, y, cw * 0.022 * size * (1.0 - ph * 0.4), Color::new(0.82, 0.90, 0.96, a));
+        }
+    }
+}
+
+/// Sterrati chiusi da muretti (strada stretta, niente mezzeria).
+fn is_walled_dirt(d: &LevelData) -> bool {
+    is_village_level(d) || is_valley_level(d) || is_rally_level(d)
+}
+
 /// Progressione di difficolta' (0..1): Bosco fitto e Borgo sterrato non spostano i livelli precedenti.
 fn level_d(n: usize) -> f32 {
-    let base = (LEVEL_COUNT - 3) as f32;
-    if n == LEVEL_COUNT - 2 {
+    let base = (LEVEL_COUNT - 5) as f32;
+    if n == LEVEL_COUNT - 4 {
         (base - 0.5) / base // Bosco fitto: invariato
+    } else if n == LEVEL_COUNT - 3 {
+        (base - 0.25) / base // Borgo sterrato: invariato
+    } else if n == LEVEL_COUNT - 2 {
+        (base - 0.12) / base // Valle sul lago: invariato
     } else if n == LEVEL_COUNT - 1 {
-        (base - 0.25) / base // Borgo sterrato: tra Bosco fitto e finale
+        (base - 0.06) / base // Rally di campagna: appena prima del finale
     } else {
-        (n - 1).min(LEVEL_COUNT - 3) as f32 / base
+        (n - 1).min(LEVEL_COUNT - 5) as f32 / base
     }
 }
 
 /// Seme del tracciato: "Apex finale" conserva il suo anche dopo l'inserimento.
 fn layout_id(n: usize) -> usize {
-    if n == LEVEL_COUNT { n - 2 } else if n >= LEVEL_COUNT - 2 { n + 1 } else { n }
+    if n == LEVEL_COUNT { n - 4 } else if n >= LEVEL_COUNT - 4 { n + 1 } else { n }
 }
 
 fn is_bamboo_forest_level(d: &LevelData) -> bool {
@@ -3451,6 +3548,10 @@ const LEVELS: &[LevelData] = &[
     lvl!(DENSE_WOOD_LEVEL, 0, 1, false, [[104,138,168],[158,184,192],[196,208,190],[66,88,50],[70,70,68],[140,112,82],[104,128,120],[48,70,46]], 2.4, 0.55, 0.2, 1.04, 0.96, 1.30, 1.00),
     // Borgo sterrato: campagna inglese d'autunno, subito prima del finale
     lvl!(VILLAGE_LEVEL, 1, 1, false, [[96,128,166],[154,174,192],[210,208,194],[108,112,60],[118,98,74],[150,122,86],[126,138,152],[94,100,66]], 0.0, 0.0, 0.2, 0.92, 0.96, 1.24, 0.95),
+    // Valle sul lago: sterrato chiaro, sole, lago a sinistra, muretti bassi
+    lvl!(VALLEY_LEVEL, 0, 1, false, [[62,128,214],[140,190,236],[216,230,238],[92,138,56],[176,152,112],[196,176,136],[124,152,188],[74,116,74]], 0.0, 0.0, 0.2, 0.90, 0.96, 1.22, 0.90),
+    // Rally di campagna: sterrato, guadi, pozzanghere, cielo parzialmente nuvoloso
+    lvl!(RALLY_LEVEL, 7, 1, false, [[104,150,208],[166,196,226],[212,222,228],[84,132,50],[128,102,72],[158,132,96],[126,146,170],[78,112,68]], 0.0, 0.0, 0.2, 0.93, 0.96, 1.26, 1.05),
     lvl!("Apex finale",             6, 0, false, [[2,6,18],[10,16,34],[26,30,44],[74,76,84],[42,44,50],[210,70,70],[34,40,62],[20,26,42]], 0.2, 0.8, 0.6, 1.18, 0.82, 1.42, 1.28),
 ];
 
@@ -3865,7 +3966,7 @@ fn challenge_plan(lv: &Level, track_len: f32) -> Challenge {
     let margin = if lv.n < 15 {
         lerp(0.12, 0.04, (n - 1.0) / 13.0)
     } else {
-        lerp(0.0, -0.06, (n.min((LEVEL_COUNT - 2) as f32) - 15.0) / ((LEVEL_COUNT - 2) as f32 - 15.0))
+        lerp(0.0, -0.06, (n.min((LEVEL_COUNT - 4) as f32) - 15.0) / ((LEVEL_COUNT - 4) as f32 - 15.0))
     };
     // pavimento proporzionale al tratto: evita scadenze immediate su tracciati lunghi
     let bonus = (leg * (1.0 + margin)).max(interval / MAX_SPEED * 1.05);
@@ -4298,7 +4399,7 @@ impl Builder {
         if seed == 0 {
             seed = 1;
         }
-        if is_dense_wood_level(lv.data) || is_village_level(lv.data) {
+        if is_dense_wood_level(lv.data) || is_walled_dirt(lv.data) {
             return; // bosco continuo / borgo: niente ponti ne' gallerie
         }
         let n = layout_id(lv.n);
@@ -4579,6 +4680,9 @@ impl Builder {
             {
                 self.segs[i].rail = 0; // sentiero naturale: nessun guardrail
             }
+            if is_valley_level(d) || is_rally_level(d) {
+                self.segs[i].rail = 2; // muretti/staccionate veri su entrambi i lati: urto e rimbalzo
+            }
             if is_windmill_plateau_level(d) && self.segs[i].feat == 0 {
                 self.segs[i].rail = 0; // altopiano: sentiero stretto senza cordoli
             }
@@ -4784,6 +4888,33 @@ impl Builder {
                     }
                     if i % 9 == 5 {
                         add.push(Sprite { kind: Kind::Pebbles, offset: side * (1.55 + rnd(&mut seed) * 0.35), scale: 0.80 + rnd(&mut seed) * 0.40 });
+                    }
+                }
+                self.segs[i].sprites = add;
+                continue;
+            }
+            if is_valley_level(d) {
+                // lago a sinistra (pochi cespugli sulla riva), bosco fitto a destra
+                if i % 4 == 1 {
+                    add.push(Sprite { kind: Kind::Bush, offset: -(1.40 + rnd(&mut seed) * 0.18), scale: 0.60 + rnd(&mut seed) * 0.30 });
+                }
+                if i % 3 == 0 {
+                    add.push(Sprite { kind: Kind::Oak(((i / 3) % 4) as u8), offset: 1.65 + rnd(&mut seed) * 0.45, scale: 0.80 + rnd(&mut seed) * 0.35 });
+                    add.push(Sprite { kind: Kind::Oak(((i / 3 + 2) % 4) as u8), offset: 2.60 + rnd(&mut seed) * 1.10, scale: 0.90 + rnd(&mut seed) * 0.35 });
+                }
+                if i % 3 == 2 {
+                    add.push(Sprite { kind: Kind::Bush, offset: 1.38 + rnd(&mut seed) * 0.20, scale: 0.75 + rnd(&mut seed) * 0.35 });
+                }
+                self.segs[i].sprites = add;
+                continue;
+            }
+            if is_rally_level(d) {
+                for &side in [-1.0f32, 1.0].iter() {
+                    if i % 4 == 1 {
+                        add.push(Sprite { kind: Kind::Bush, offset: side * (1.40 + rnd(&mut seed) * 0.25), scale: 0.65 + rnd(&mut seed) * 0.35 });
+                    }
+                    if i % 7 == if side < 0.0 { 0 } else { 3 } {
+                        add.push(Sprite { kind: Kind::Oak(((i / 7) % 4) as u8), offset: side * (1.90 + rnd(&mut seed) * 1.10), scale: 0.80 + rnd(&mut seed) * 0.40 });
                     }
                 }
                 self.segs[i].sprites = add;
@@ -5548,7 +5679,8 @@ impl Game {
     fn blended_level_env(&mut self, dt: f32) -> Env {
         let p = self.level_progress();
         let cur = &LEVELS[self.level - 1];
-        let next_idx = if self.level < LEVEL_COUNT { self.level } else { self.level - 1 };
+        let sunny = is_valley_level(&LEVELS[self.level - 1]) || is_rally_level(&LEVELS[self.level - 1]); // meteo fisso
+        let next_idx = if self.level < LEVEL_COUNT && !sunny { self.level + 1 } else { self.level };
         let next = &LEVELS[next_idx - 1];
 
         let (bc, bp) = weather_phases(p);
@@ -5562,7 +5694,7 @@ impl Game {
         let d_cur = level_d(self.level);
         let d_next = level_d(next_idx);
         let fogm = lerp(cur.fogm, next.fogm, bp);
-        let grip_next = if self.level == LEVEL_COUNT - 3 || self.level == LEVEL_COUNT - 2 { &LEVELS[LEVEL_COUNT - 1] } else { next };
+        let grip_next = if (LEVEL_COUNT - 5..=LEVEL_COUNT - 2).contains(&self.level) { &LEVELS[LEVEL_COUNT - 1] } else { next };
         let grip_level = lerp((1.0 - 0.18 * d_cur) * cur.gripm, (1.0 - 0.18 * d_next) * grip_next.gripm, bp).clamp(0.5, 1.0);
 
         apply_level_pal(&mut env_cur, &pal, fogm, grip_level);
@@ -5608,7 +5740,8 @@ impl Game {
     fn sync_dynamic_weather(&mut self, hard: bool) {
         let p = self.level_progress();
         let cur = &LEVELS[self.level - 1];
-        let next_idx = if self.level < LEVEL_COUNT { self.level } else { self.level - 1 };
+        let sunny = is_valley_level(&LEVELS[self.level - 1]) || is_rally_level(&LEVELS[self.level - 1]); // meteo fisso
+        let next_idx = if self.level < LEVEL_COUNT && !sunny { self.level + 1 } else { self.level };
         let next = &LEVELS[next_idx - 1];
         let (bc, bp) = weather_phases(p);
         let b = bp;
@@ -6672,6 +6805,12 @@ impl Game {
             0.0
         };
         let grip = (grip * (1.0 - 0.28 * aqua)).clamp(0.10, 1.0);
+        // guado: aderenza e velocita' leggermente ridotte
+        let ford = is_rally_level(&self.lv.data) && matches!(rally_water(prev_idx, n), Some((_, _, true)));
+        let grip = if ford { (grip * 0.82).max(0.10) } else { grip };
+        if ford {
+            self.speed -= self.speed * 0.12 * dt;
+        }
         let x_prev = self.player_x;
         self.barrier_cd = (self.barrier_cd - dt).max(0.0);
         self.obstacle_cd = (self.obstacle_cd - dt).max(0.0);
@@ -8535,9 +8674,9 @@ impl Game {
         }
         // pozzanghere leggere (solo estetiche)
         if idx % 17 < 2 {
-            let u = if (idx / 17) % 2 == 0 { -0.62 } else { 0.24 };
-            patch(u, u + 0.36, 0.0, 1.0, col(112, 122, 128));
-            patch(u + 0.07, u + 0.22, 0.25, 0.65, col(156, 172, 186));
+            let u = if (idx / 17) % 2 == 0 { -0.44 } else { 0.42 };
+            let k = (idx % 17) as f32;
+            draw_puddle(p, n, u, 0.19, (k * 0.5, (k + 1.0) * 0.5), idx - idx % 17, water_colors(), 1.0 - f);
         }
         // foglie secche a terra
         if n < 40 {
@@ -8595,6 +8734,132 @@ impl Game {
         }
     }
 
+    /// Valle sul lago: acqua a sinistra oltre la riva e muretti bassi in pietra sui due lati.
+    fn draw_valley_seg(&self, idx: usize, n: usize, p: &Proj, f: f32, fogc: Color) {
+        let col = |r: u8, g: u8, b: u8| mix(rgb(r, g, b), fogc, f);
+        let (s1, s2) = (p.x1 - 1.75 * p.w1, p.x2 - 1.75 * p.w2);
+        if s1 > 0.0 || s2 > 0.0 {
+            let water = if idx % 8 < 4 { col(54, 128, 194) } else { col(62, 138, 202) };
+            quad((-20.0, p.y1), (s1.max(-20.0), p.y1), (s2.max(-20.0), p.y2), (-20.0, p.y2), water);
+            quad((s1.max(-20.0), p.y1), ((s1 + p.w1 * 0.10).max(-20.0), p.y1), ((s2 + p.w2 * 0.10).max(-20.0), p.y2), (s2.max(-20.0), p.y2), col(204, 196, 160));
+            if idx % 5 == 0 && n < 70 {
+                let x = s1 - p.w1 * (0.5 + ((idx * 37) % 23) as f32 * 0.12);
+                draw_rectangle(x, lerp(p.y1, p.y2, 0.5), p.w1 * 0.30, 2.0, col(196, 226, 244));
+            }
+        }
+        for &side in [-1.0f32, 1.0].iter() {
+            let (xa, xb) = (p.x1 + side * 1.10 * p.w1, p.x2 + side * 1.10 * p.w2);
+            let (ta, tb) = (p.x1 + side * 1.24 * p.w1, p.x2 + side * 1.24 * p.w2);
+            let (ha, hb) = (p.w1 * 0.13, p.w2 * 0.13);
+            let stone = if idx % 2 == 0 { col(170, 164, 150) } else { col(150, 144, 132) };
+            quad((xa, p.y1), (xa, p.y1 - ha), (xb, p.y2 - hb), (xb, p.y2), stone);
+            quad((xa, p.y1 - ha), (ta, p.y1 - ha), (tb, p.y2 - hb), (xb, p.y2 - hb), col(204, 198, 182));
+            if n < 40 {
+                draw_line(xa, p.y1, xa, p.y1 - ha, 1.0, col(96, 90, 78));
+            }
+        }
+    }
+
+    /// Rally di campagna: pozzanghere, guadi trasversali e staccionate basse.
+    fn draw_rally_seg(&self, idx: usize, n: usize, p: &Proj, f: f32, fogc: Color) {
+        let col = |r: u8, g: u8, b: u8| mix(rgb(r, g, b), fogc, f);
+        let at = |u: f32, t: f32| (lerp(p.x1 + u * p.w1, p.x2 + u * p.w2, t), lerp(p.y1, p.y2, t));
+        // il guado si disegna anche nei 4 segmenti prima e dopo (solo grafica: sterrato umido)
+        let ford_rel = (1..=3).find_map(|q| {
+            let rel = idx as isize - (self.track.len() * q / 4) as isize;
+            (-4..FORD_LEN as isize + 4).contains(&rel).then_some(rel)
+        });
+        if let Some(rel) = ford_rel {
+                // Guado in coordinate continue: z = segmenti dall'inizio (0..FORD_LEN), u = laterale.
+                // Rive, fasce e schiuma attraversano piu' segmenti, quindi il bordo non segue le loro righe.
+                let ph = (idx as isize - rel) as f32;
+                let wave = |u: f32, o: f32| 0.55 * (u * 2.1 + ph + o).sin() + 0.28 * (u * 5.3 + ph * 2.0 + o).sin();
+                // oltre la carreggiata l'alveo si stringe e le sponde si allargano
+                let pinch = |u: f32| 0.9 * ((u.abs() - 1.0) / 1.2).clamp(0.0, 1.0);
+                let near = |u: f32| 1.45 + wave(u, 0.0) + pinch(u);
+                let far = |u: f32| FORD_LEN as f32 - 1.45 + wave(u, 2.6) - pinch(u);
+                // colonne fitte sulla carreggiata, larghe nei prati
+                let step = |u: f32| if u.abs() < 1.9 { if n < 45 { 0.25 } else { 0.5 } } else { 1.0 };
+                // disegna la porzione di [lo(u), hi(u)] che cade in questo segmento
+                let strip = |lo: &dyn Fn(f32) -> f32, hi: &dyn Fn(f32) -> f32, u0: f32, u1: f32, gaps: bool, c: Color| {
+                    let c = Color::new(c.r, c.g, c.b, c.a * (1.0 - f));
+                    let clip = |z: f32| (z - rel as f32).clamp(0.0, 1.0);
+                    let (mut a, mut col) = (u0, 0usize);
+                    while a < u1 {
+                        let b = (a + step(a)).min(u1);
+                        let (la, lb) = (clip(lo(a)), clip(lo(b)));
+                        let (ha, hb) = (clip(hi(a)).max(la), clip(hi(b)).max(lb));
+                        if (ha - la) + (hb - lb) > 0.001 && !(gaps && col % 3 == 0) {
+                            quad(at(a, la), at(b, lb), at(b, hb), at(a, ha), c);
+                        }
+                        a = b;
+                        col += 1;
+                    }
+                };
+                // sterrato umido a sfumatura lunga: tre veli sovrapposti, ognuno con margine diverso
+                for (layer, &(reach, alpha)) in [(4.6f32, 0.20f32), (2.7, 0.24), (1.2, 0.34)].iter().enumerate() {
+                    let o = layer as f32 * 1.9;
+                    let c = Color::new(0.17, 0.12, 0.07, alpha);
+                    let ragged = |u: f32| reach * (0.80 + 0.20 * (u * 2.9 + o).sin()) + 0.18 * (u * 7.1 + o).sin();
+                    strip(&|u| near(u) - ragged(u), &near, -6.0, 6.0, false, c);
+                    strip(&far, &|u| far(u) + ragged(u + 1.3), -6.0, 6.0, false, c);
+                }
+                // sponde di terra ai lati, che legano il ruscello ai bordi strada
+                let bank = Color::new(0.22, 0.16, 0.09, 0.42);
+                for &(u0, u1) in [(-2.6f32, -0.82f32), (0.82, 2.6)].iter() {
+                    let soft = |u: f32| (((u - u0) * (u1 - u)).max(0.0) * 2.0).min(1.0) * (1.0 + 0.35 * (u * 6.0 + ph).sin());
+                    strip(&|u| near(u) - 0.3, &|u| near(u) + 1.5 * soft(u), u0, u1, false, bank);
+                    strip(&|u| far(u) - 1.5 * soft(u), &|u| far(u) + 0.3, u0, u1, false, bank);
+                }
+                // velo d'acqua leggerissimo
+                strip(&near, &far, -6.0, 6.0, false, Color::new(0.30, 0.48, 0.60, 0.30));
+                // chiazze a lente, chiare e scure: trasparenza variabile senza righe continue
+                let drift = get_time() as f32 * 0.9;
+                let hash = |g: usize, m: f32| ((ph + g as f32 * 17.3) * m).sin().abs();
+                for g in 0..9usize {
+                    let z = 2.3 + (g % 5) as f32 * 1.25 + 0.5 * hash(g, 1.3);
+                    let u0 = -2.4 + hash(g, 2.1) * 3.6;
+                    let u1 = u0 + 0.7 + hash(g, 3.7) * 1.3;
+                    let lens = |u: f32| (0.22 + 0.28 * hash(g, 5.9)) * (((u - u0) * (u1 - u)).max(0.0) * 3.0).sqrt().min(1.0);
+                    let mid = |u: f32| z + 0.25 * (u * 2.3 + z - drift).sin();
+                    let c = if g % 2 == 0 { Color::new(0.62, 0.78, 0.88, 0.17) } else { Color::new(0.08, 0.20, 0.30, 0.20) };
+                    strip(&|u| (mid(u) - lens(u)).max(near(u)), &|u| (mid(u) + lens(u)).min(far(u)), u0, u1, false, c);
+                }
+                // brevi riflessi inclinati che scorrono di traverso
+                let glint = Color::new(0.86, 0.94, 0.98, 0.55);
+                for g in 0..11usize {
+                    let u0 = (hash(g, 4.3) * 3.6 + drift * 0.3).rem_euclid(3.6) - 1.9;
+                    let z = 2.4 + (g as f32 * 1.7).rem_euclid(5.2) + 0.3 * hash(g, 6.1);
+                    let line = |u: f32| z + (u - u0) * 0.8;
+                    strip(&line, &|u| line(u) + 0.09, u0, u0 + 0.12 + 0.14 * hash(g, 8.7), false, glint);
+                }
+                // schiuma sottile e interrotta solo sui bordi
+                let foam = Color::new(0.90, 0.95, 0.97, 0.60);
+                strip(&near, &|u| near(u) + 0.13, -2.4, 2.4, true, foam);
+                strip(&|u| far(u) - 0.13, &far, -2.4, 2.4, true, foam);
+        }
+        if let Some((a, b, ford)) = rally_water(idx, self.track.len()) {
+            if ford {
+                // gia' disegnato sopra
+            } else {
+                let k = (idx % 29) as f32;
+                let span = (k / 3.0, (k + 1.0) / 3.0);
+                draw_puddle(p, n, (a + b) * 0.5, (b - a) * 0.5, span, idx - idx % 29, water_colors(), 1.0 - f);
+            }
+        }
+        for &side in [-1.0f32, 1.0].iter() {
+            let u = side * 1.14;
+            let (xa, ya) = at(u, 0.0);
+            let (xb, yb) = at(u, 1.0);
+            let (ha, hb) = (p.w1 * 0.17, p.w2 * 0.17);
+            for &(lo, hi) in [(0.45f32, 0.62f32), (0.80, 0.97)].iter() {
+                quad((xa, ya - ha * lo), (xa, ya - ha * hi), (xb, yb - hb * hi), (xb, yb - hb * lo), col(150, 112, 72));
+            }
+            let pw = (p.w1 * 0.035).max(1.0);
+            draw_rectangle(xa - pw * 0.5, ya - ha * 1.08, pw, ha * 1.08, col(104, 74, 48));
+        }
+    }
+
     fn draw_world(&self, w: f32, h: f32) {
         let hw = w * 0.5;
         let hh = h * 0.5;
@@ -8619,7 +8884,7 @@ impl Game {
             || is_rocky_pass_level(&LEVELS[self.level - 1])
             || is_high_peaks_level(&LEVELS[self.level - 1])
             || is_snowy_peaks_level(&LEVELS[self.level - 1]);
-        let road_w = if ridge || tree_tunnel || volcano || canyon || coastal || salt || lake || windmill_plateau || roman_aqueduct || night_desert || tuscan || red_sands || bamboo || is_village_level(&LEVELS[self.level - 1]) { ROAD_W * 0.72 } else { ROAD_W };
+        let road_w = if ridge || tree_tunnel || volcano || canyon || coastal || salt || lake || windmill_plateau || roman_aqueduct || night_desert || tuscan || red_sands || bamboo || is_walled_dirt(&LEVELS[self.level - 1]) { ROAD_W * 0.72 } else { ROAD_W };
 
         let base_idx = ((self.position / SEG_LEN) as usize) % n_segs;
         let base_pct = (self.position % SEG_LEN) / SEG_LEN;
@@ -8866,7 +9131,7 @@ impl Game {
                 if alt { rgb(176, 104, 66) } else { rgb(142, 82, 54) } // bordo terracotta
             } else if night_desert {
                 if alt { rgb(58, 48, 48) } else { rgb(48, 40, 42) } // bordo sabbia scura
-            } else if ridge || tree_tunnel || coastal || roman_aqueduct || tuscan || red_sands || bamboo || is_dense_wood_level(&LEVELS[self.level - 1]) || is_village_level(&LEVELS[self.level - 1]) {
+            } else if ridge || tree_tunnel || coastal || roman_aqueduct || tuscan || red_sands || bamboo || is_dense_wood_level(&LEVELS[self.level - 1]) || is_walled_dirt(&LEVELS[self.level - 1]) {
                 if alt { rgb(150, 128, 96) } else { rgb(118, 100, 74) } // bordo naturale/terroso
             } else if industrial {
                 if alt { rgb(166, 146, 122) } else { rgb(130, 114, 96) } // cordolo del piazzale
@@ -8881,7 +9146,7 @@ impl Game {
             match seg.feat {
                 0 => {
                     draw_rectangle(0.0, p.y2, w, p.y1 - p.y2 + 1.0, grass);
-                    if !(ridge || tree_tunnel || volcano || canyon || coastal || salt || lake || windmill_plateau || roman_aqueduct || night_desert || tuscan || red_sands || bamboo || is_village_level(&LEVELS[self.level - 1])) {
+                    if !(ridge || tree_tunnel || volcano || canyon || coastal || salt || lake || windmill_plateau || roman_aqueduct || night_desert || tuscan || red_sands || bamboo || is_walled_dirt(&LEVELS[self.level - 1])) {
                         let r1 = p.w1 * 0.12;
                         let r2 = p.w2 * 0.12;
                         quad((p.x1 - p.w1 - r1, p.y1), (p.x1 - p.w1, p.y1), (p.x2 - p.w2, p.y2), (p.x2 - p.w2 - r2, p.y2), rumble);
@@ -8904,6 +9169,14 @@ impl Game {
 
             if seg.feat == 0 && n < 90 && is_village_level(&LEVELS[self.level - 1]) {
                 self.draw_village_seg(idx, n, &p, f, fogc);
+            }
+
+            if seg.feat == 0 && n < 110 && is_valley_level(&LEVELS[self.level - 1]) {
+                self.draw_valley_seg(idx, n, &p, f, fogc);
+            }
+
+            if seg.feat == 0 && n < 110 && is_rally_level(&LEVELS[self.level - 1]) {
+                self.draw_rally_seg(idx, n, &p, f, fogc);
             }
 
             if industrial && seg.feat == 0 && n < 78 {
@@ -9008,20 +9281,24 @@ impl Game {
             // chiazze sul fondo: olio, fango, ghiaccio, pozze, sabbia
             if seg.slick.kind != 0 && n < 95 && !volcano {
                 let sl = seg.slick;
-                let (c0, c1) = (sl.c - sl.half, sl.c + sl.half);
-                let (col, sheen) = match sl.kind {
-                    1 => (Color::new(0.04, 0.04, 0.06, 0.88), Color::new(0.35, 0.28, 0.45, 0.35)),
-                    2 => (Color::new(0.33, 0.23, 0.12, 0.92), Color::new(0.46, 0.34, 0.20, 0.35)),
-                    3 => (Color::new(0.78, 0.90, 0.98, 0.70), Color::new(1.0, 1.0, 1.0, 0.55)),
-                    4 => (Color::new(0.27, 0.38, 0.52, 0.65), Color::new(0.75, 0.86, 0.98, 0.45)),
-                    _ => (Color::new(0.84, 0.72, 0.48, 0.85), Color::new(0.92, 0.82, 0.60, 0.40)),
+                let colors = match sl.kind {
+                    1 => (Color::new(0.05, 0.04, 0.04, 0.45), Color::new(0.04, 0.04, 0.06, 0.85), Color::new(0.42, 0.34, 0.56, 0.50)),
+                    2 => (Color::new(0.22, 0.15, 0.08, 0.60), Color::new(0.33, 0.23, 0.12, 0.90), Color::new(0.55, 0.42, 0.26, 0.45)),
+                    3 => (Color::new(0.48, 0.56, 0.64, 0.45), Color::new(0.74, 0.86, 0.94, 0.62), Color::new(1.0, 1.0, 1.0, 0.60)),
+                    4 => water_colors(),
+                    _ => (Color::new(0.64, 0.52, 0.34, 0.45), Color::new(0.84, 0.72, 0.48, 0.82), Color::new(0.94, 0.85, 0.64, 0.45)),
                 };
-                let fa = 1.0 - f;
-                let col = Color::new(col.r, col.g, col.b, col.a * fa);
-                let sheen = Color::new(sheen.r, sheen.g, sheen.b, sheen.a * fa);
-                quad((p.x1 + c0 * p.w1, p.y1), (p.x1 + c1 * p.w1, p.y1), (p.x2 + c1 * p.w2, p.y2), (p.x2 + c0 * p.w2, p.y2), col);
-                let (m0, m1) = (sl.c - sl.half * 0.55, sl.c + sl.half * 0.55);
-                quad((p.x1 + m0 * p.w1, p.y1), (p.x1 + m1 * p.w1, p.y1), (p.x2 + m1 * p.w2, p.y2), (p.x2 + m0 * p.w2, p.y2), sheen);
+                // estensione della chiazza: segmenti consecutivi uguali prima e dopo questo
+                let len = self.track.len();
+                let same = |j: usize| {
+                    let o = self.track[j % len].slick;
+                    o.kind == sl.kind && (o.c - sl.c).abs() < 0.01
+                };
+                let back = (1..40).take_while(|&k| same(idx + len - k)).count();
+                let ahead = (1..40).take_while(|&k| same(idx + k)).count();
+                let total = (back + ahead + 1) as f32;
+                let span = (back as f32 / total, (back + 1) as f32 / total);
+                draw_puddle(&p, n, sl.c, sl.half, span, (idx + len - back) % len, colors, 1.0 - f);
             }
 
             // tracce di gomme
@@ -9100,7 +9377,7 @@ impl Game {
                     quad((p.x1 + a * p.w1, p.y1), (p.x1 + b * p.w1, p.y1), (p.x2 + b * p.w2, p.y2), (p.x2 + a * p.w2, p.y2), yellow);
                 }
             }
-            if alt && !ridge && !volcano && !ocean && !is_village_level(&LEVELS[self.level - 1]) {
+            if alt && !ridge && !volcano && !ocean && !is_walled_dirt(&LEVELS[self.level - 1]) {
                 let l1 = p.w1 * 0.03;
                 let l2 = p.w2 * 0.03;
                 quad((p.x1 - l1, p.y1), (p.x1 + l1, p.y1), (p.x2 + l2, p.y2), (p.x2 - l2, p.y2), lane);
@@ -9108,7 +9385,7 @@ impl Game {
 
             // guardrail metallico con riflessi e catarifrangenti
             for &side in [-1.0f32, 1.0f32].iter() {
-                if seg.rail == 0 || tun || n >= 90 || (seg.rail != 2 && side != seg.rail as f32) {
+                if seg.rail == 0 || is_valley_level(&LEVELS[self.level - 1]) || is_rally_level(&LEVELS[self.level - 1]) || tun || n >= 90 || (seg.rail != 2 && side != seg.rail as f32) {
                     continue;
                 }
                 let lat = 1.22 * side;
@@ -10224,6 +10501,22 @@ if let Kind::Waterfall(v) = s.kind {
                 DrawTextureParams { dest_size: Some(vec2(dw, dh)), ..Default::default() },
             );
 
+            if is_valley_level(&LEVELS[self.level - 1]) {
+                for k in 0..4 {
+                    let ph = (get_time() as f32 * 1.7 + k as f32 * 0.25 + ci as f32 * 0.31).fract();
+                    let dx = (k as f32 - 1.5) * dw * 0.26;
+                    draw_circle(x + dx, by - dh * 0.10 * ph, dw * (0.07 + 0.13 * ph), Color::new(0.82, 0.73, 0.56, 0.45 * (1.0 - ph) * alpha));
+                }
+            }
+
+            if is_rally_level(&LEVELS[self.level - 1]) && n < 60 {
+                let len = self.track.len();
+                let ci_seg = (car.pos / SEG_LEN) as usize % len;
+                if let Some((st, ford)) = rally_splash(ci_seg, len, car.lane) {
+                    draw_splash(x, by, dw, st, ford, alpha);
+                }
+            }
+
             // fanalini accesi di notte o sul bagnato
             let glow_a = env.lights * alpha;
             if glow_a > 0.05 && f < 0.80 {
@@ -10368,6 +10661,14 @@ if let Kind::Waterfall(v) = s.kind {
         let (cx, by0, cw, ch) = Game::car_geom(w, h);
         let t = get_time() as f32;
         let offroad = self.player_x.abs() > 1.0 && self.speed > 500.0;
+        if is_valley_level(&LEVELS[self.level - 1]) && self.speed > 500.0 {
+            for k in 0..6 {
+                let ph = (t * 1.9 + k as f32 / 6.0).fract();
+                let side = if k % 2 == 0 { -1.0 } else { 1.0 };
+                let x = cx + side * cw * (0.34 + 0.22 * ph);
+                draw_circle(x, by0 + ch * 0.05 * ph, cw * (0.05 + 0.10 * ph), Color::new(0.82, 0.73, 0.56, 0.40 * (1.0 - ph) * pct));
+            }
+        }
         let jolt = (t * 45.0).sin() * (if offroad { 3.0 } else { 0.5 * pct }) + (t * 60.0).sin() * self.shake * 10.0;
         let by = by0 + jolt;
 
@@ -10520,6 +10821,13 @@ if let Kind::Waterfall(v) = s.kind {
             if d.life > 0.0 {
                 let f = (d.life / d.max_life).clamp(0.0, 1.0);
                 dot(&self.fx, d.x, d.y, d.size * (1.7 - 0.7 * f), Color::new(d.col[0], d.col[1], d.col[2], f * 0.55));
+            }
+        }
+        if is_rally_level(&LEVELS[self.level - 1]) && self.speed > 500.0 {
+            let len = self.track.len();
+            let pz = (self.position + self.player_z) % self.track_len;
+            if let Some((st, ford)) = rally_splash((pz / SEG_LEN) as usize % len, len, self.player_x) {
+                draw_splash(cx, by, cw, st, ford, 1.0);
             }
         }
     }
@@ -11300,7 +11608,7 @@ mod tests {
     fn industrial_hangar_level_is_concrete_and_precedes_apex() {
         let n = LEVELS.iter().position(|l| l.name == INDUSTRIAL_HANGAR_LEVEL).unwrap() + 1;
         let tail: Vec<&str> = LEVELS[n..].iter().map(|l| l.name).collect();
-        assert_eq!(tail, [BAMBOO_FOREST_LEVEL, BROOKLYN_BRIDGE_LEVEL, TROPICAL_COAST_LEVEL, DENSE_WOOD_LEVEL, VILLAGE_LEVEL, "Apex finale"]);
+        assert_eq!(tail, [BAMBOO_FOREST_LEVEL, BROOKLYN_BRIDGE_LEVEL, TROPICAL_COAST_LEVEL, DENSE_WOOD_LEVEL, VILLAGE_LEVEL, VALLEY_LEVEL, RALLY_LEVEL, "Apex finale"]);
         let lv = level_info(n);
         assert!(is_industrial_hangar_level(lv.data));
         assert_eq!(lv.data.weather, 7);
@@ -11326,6 +11634,29 @@ mod tests {
     }
 
     #[test]
+    fn valley_has_real_walls_everywhere() {
+        let n = LEVELS.iter().position(|l| l.name == VALLEY_LEVEL).unwrap() + 1;
+        assert_eq!(n, LEVEL_COUNT - 2);
+        assert!(build_track(&level_info(n)).iter().all(|s| s.rail == 2 && s.feat == 0));
+    }
+
+    #[test]
+    fn rally_has_walls_fords_and_obstacles() {
+        let n = LEVELS.iter().position(|l| l.name == RALLY_LEVEL).unwrap() + 1;
+        assert_eq!(n, LEVEL_COUNT - 1);
+        let tr = build_track(&level_info(n));
+        let len = tr.len();
+        assert!(tr.iter().all(|s| s.rail == 2 && s.feat == 0));
+        let fords = (1..len)
+            .filter(|&i| matches!(rally_water(i, len), Some((_, _, true))) && !matches!(rally_water(i - 1, len), Some((_, _, true))))
+            .count();
+        assert_eq!(fords, 3);
+        assert!((0..len).any(|i| matches!(rally_water(i, len), Some((_, _, false)))));
+        let (o, s) = hazard_counts(&tr);
+        assert!(o + s > 0, "rally senza ostacoli");
+    }
+
+    #[test]
     fn last_level_is_apex_finale() {
         let lv = level_info(LEVEL_COUNT);
         assert_eq!(lv.n, LEVEL_COUNT);
@@ -11335,8 +11666,8 @@ mod tests {
     #[test]
     fn dune_level_is_counted_before_apex_and_uses_dune_scenery() {
         assert_eq!(LEVEL_COUNT, LEVELS.len());
-        assert_eq!(LEVEL_COUNT, 57);
-        assert_eq!(menu_level_label(), "ARCADE RACING  -  57 LIVELLI");
+        assert_eq!(LEVEL_COUNT, 59);
+        assert_eq!(menu_level_label(), "ARCADE RACING  -  59 LIVELLI");
         let n = LEVELS.iter().position(|l| l.name == DUNE_LEVEL).unwrap() + 1;
         let ridge_n = LEVELS.iter().position(|l| l.name == RIDGE_LEVEL).unwrap() + 1;
         assert_eq!(ridge_n, n + 1);
@@ -11347,7 +11678,7 @@ mod tests {
             LAKE_BRIDGE_LEVEL, WINDMILL_PLATEAU_LEVEL, ROMAN_AQUEDUCT_LEVEL, NIGHT_AURORA_DESERT_LEVEL,
             TUSCAN_DAWN_VINEYARDS_LEVEL, RED_SANDS_MINES_LEVEL, OCEAN_LEVEL, INDUSTRIAL_HANGAR_LEVEL,
             BAMBOO_FOREST_LEVEL, BROOKLYN_BRIDGE_LEVEL, TROPICAL_COAST_LEVEL, DENSE_WOOD_LEVEL,
-            VILLAGE_LEVEL, "Apex finale",
+            VILLAGE_LEVEL, VALLEY_LEVEL, RALLY_LEVEL, "Apex finale",
         ]);
         let lv = level_info(n);
         assert!(is_dune_level(lv.data));
