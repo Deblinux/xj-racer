@@ -1,9 +1,9 @@
 # XJ RACER: APEX HORIZON
 
-Gioco di guida arcade pseudo-3D scritto in **Rust** con **macroquad**, con meteo dinamico, transizioni giorno/notte, progressione fino a **57 livelli** e livello conclusivo *Apex finale*.
+Gioco di guida arcade pseudo-3D scritto in **Rust** con **macroquad**, con meteo dinamico, transizioni giorno/notte, progressione fino a **59 livelli** e livello conclusivo *Apex finale*.
 
 ## Caratteristiche principali
-- Campagna da **57 livelli** con ambientazioni variegate (montagne, costa, foreste, laghi, altopiani ventosi, rovine/acquedotto romano, deserto notturno con aurora, colline toscane all'alba, sabbie rosse/miniere abbandonate e *Apex finale*).
+- Campagna da **59 livelli** con ambientazioni variegate (montagne, costa, foreste, laghi, altopiani ventosi, rovine/acquedotto romano, deserto notturno con aurora, colline toscane all'alba, sabbie rosse/miniere abbandonate e *Apex finale*).
 - Meteo variabile, effetti atmosferici e dettagli dedicati per ciascun scenario.
 - Menu principale con salvataggio/progresso, avvio partita e uscita.
 
