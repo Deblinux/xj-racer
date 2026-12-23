@@ -1,9 +1,9 @@
 # XJ RACER: APEX HORIZON
 
-Gioco di guida arcade pseudo-3D scritto in **Rust** con **macroquad**, con meteo dinamico, transizioni giorno/notte, progressione fino a **50 livelli** e livello conclusivo *Apex finale*.
+Gioco di guida arcade pseudo-3D scritto in **Rust** con **macroquad**, con meteo dinamico, transizioni giorno/notte, progressione fino a **57 livelli** e livello conclusivo *Apex finale*.
 
 ## Caratteristiche principali
-- Campagna da **50 livelli** con ambientazioni variegate (montagne, costa, foreste, laghi, altopiani ventosi, rovine/acquedotto romano, deserto notturno con aurora, colline toscane all'alba, sabbie rosse/miniere abbandonate e *Apex finale*).
+- Campagna da **57 livelli** con ambientazioni variegate (montagne, costa, foreste, laghi, altopiani ventosi, rovine/acquedotto romano, deserto notturno con aurora, colline toscane all'alba, sabbie rosse/miniere abbandonate e *Apex finale*).
 - Meteo variabile, effetti atmosferici e dettagli dedicati per ciascun scenario.
 - Menu principale con salvataggio/progresso, avvio partita e uscita.
 
@@ -28,10 +28,10 @@ cargo test
 
 - # XJ RACER: APEX HORIZON
 
-Pseudo-3D arcade racing game written in **Rust** with **macroquad**, featuring dynamic weather, day/night transitions, progression up to **50 levels**, and the final *Apex finale* stage.
+Pseudo-3D arcade racing game written in **Rust** with **macroquad**, featuring dynamic weather, day/night transitions, progression up to **57 levels**, and the final *Apex finale* stage.
 
 ## Key Features
-- **50-level** campaign across diverse environments (mountains, coast, forests, lakes, windy plateaus, Roman aqueduct ruins, night desert with aurora, Tuscan hills at dawn, red sands/abandoned mines, and *Apex finale*).
+- **57-level** campaign across diverse environments (mountains, coast, forests, lakes, windy plateaus, Roman aqueduct ruins, night desert with aurora, Tuscan hills at dawn, red sands/abandoned mines, and *Apex finale*).
 - Dynamic weather, atmospheric effects, and level-specific details.
 - Main menu with progress/save support, game start, and exit.
 
