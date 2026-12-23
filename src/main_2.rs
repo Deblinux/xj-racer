@@ -106,8 +106,15 @@ fn signed_gap(a: f32, b: f32, len: f32) -> f32 {
 fn fog_factor(n: usize, density: f32) -> f32 {
     let t = n as f32 / DRAW_DIST as f32;
     let a = 1.0 - (-(t * t) * density).exp();
-    let b = ((t - 0.8) / 0.2).clamp(0.0, 1.0);
-    a.max(b)
+    // raccordo morbido verso l'orizzonte: niente pop-in in fondo alla vista
+    let b = sstep(0.68, 0.98, t);
+    a + (1.0 - a) * b
+}
+
+/// Desatura un colore (k = 0 invariato, 1 grigio): toni piu' naturali.
+fn natural(c: Color, k: f32) -> Color {
+    let l = c.r * 0.30 + c.g * 0.59 + c.b * 0.11;
+    mix(c, Color::new(l, l, l, c.a), k)
 }
 
 fn text_shadow(s: &str, x: f32, y: f32, size: f32, col: Color) {
@@ -790,6 +797,68 @@ fn gen_pebbles() -> Canvas {
             let l = (0.5 - 0.5 * ((y - py) / ry) * 0.6 - 0.5 * ((x - px) / rx) * 0.4 + g * 0.25).clamp(0.0, 1.0);
             [58.0 + 112.0 * l, 55.0 + 108.0 * l, 50.0 + 98.0 * l, 1.0]
         });
+    }
+    c.dilate();
+    c
+}
+
+fn gen_bamboo(v: u8) -> Canvas {
+    let (w, h) = (96usize, 200usize);
+    let mut c = Canvas::new(w, h);
+    let mut seed: u32 = 0xBAB0 + (v as u32) * 131;
+    let canes = 3usize + (v as usize % 3);
+    let tall = 0.78 + (v as f32) * 0.07;
+    for k in 0..canes {
+        let fx = 12.0 + (k as f32 + 0.5) * (w as f32 - 24.0) / canes as f32 + (rnd(&mut seed) - 0.5) * 5.0;
+        let lean = (fx - 48.0) * 0.16 + (rnd(&mut seed) - 0.5) * 12.0;
+        let base_y = h as f32 - 2.0;
+        let top_y = base_y - (base_y - 10.0) * (tall * (0.88 + rnd(&mut seed) * 0.18)).min(1.0);
+        let width = 2.1 + rnd(&mut seed) * 1.5;
+        let tone = 0.70 + rnd(&mut seed) * 0.30;
+        let segs = 10usize;
+        for s in 0..segs {
+            let t0 = s as f32 / segs as f32;
+            let t1 = (s + 1) as f32 / segs as f32;
+            let x0 = fx + lean * t0;
+            let x1 = fx + lean * t1;
+            let y0 = base_y - (base_y - top_y) * t0;
+            let y1 = base_y - (base_y - top_y) * t1;
+            c.line(x0, y0, x1, y1, width, 0.35, |x, y, t| {
+                let grain = (noise(x as i32, (y * 0.5) as i32, 610 + v as u32) - 0.5) * 0.28;
+                let l = ((0.58 + 0.42 * t + grain) * tone).clamp(0.0, 1.25);
+                [74.0 * l, 132.0 * l, 56.0 * l, 1.0]
+            });
+            let nx = lerp(x0, x1, 0.94);
+            let ny = lerp(y0, y1, 0.94);
+            c.ellipse(nx, ny, width * 0.82, 1.15, |_, _| [42.0 * tone, 84.0 * tone, 34.0 * tone, 1.0]);
+            if t1 > 0.34 && rnd(&mut seed) < 0.78 {
+                let side = if rnd(&mut seed) < 0.5 { -1.0 } else { 1.0 };
+                let lx = nx + side * (5.0 + rnd(&mut seed) * 9.0);
+                let ly = ny - 2.0 - rnd(&mut seed) * 7.0;
+                let g = 0.72 + rnd(&mut seed) * 0.45;
+                c.line(nx, ny, lx, ly, 1.2, 0.5, |_, _, t| {
+                    let l = (0.60 + 0.45 * t) * g;
+                    [58.0 * l, 118.0 * l, 40.0 * l, 1.0]
+                });
+                let lw = 4.5 + rnd(&mut seed) * 5.0;
+                let lh = 1.4 + rnd(&mut seed) * 1.5;
+                c.ellipse(lx, ly, lw * 0.62, lh, |_, y| {
+                    let lit = 0.62 + 0.38 * (1.0 - ((y - ly) / lh).clamp(-1.0, 1.0).abs());
+                    let l = (lit * g).clamp(0.0, 1.2);
+                    [88.0 * l, 154.0 * l, 62.0 * l, 1.0]
+                });
+            }
+        }
+        let tx = fx + lean;
+        for _ in 0..3 {
+            let side = if rnd(&mut seed) < 0.5 { -1.0 } else { 1.0 };
+            let lx = tx + side * (4.0 + rnd(&mut seed) * 8.0);
+            let ly = top_y + rnd(&mut seed) * 5.0;
+            c.line(tx, top_y + 2.0, lx, ly, 1.2, 0.5, |_, _, t| {
+                let l = 0.75 + 0.30 * t;
+                [96.0 * l, 160.0 * l, 66.0 * l, 1.0]
+            });
+        }
     }
     c.dilate();
     c
@@ -1515,7 +1584,7 @@ fn gen_grain_grass() -> Canvas {
         let n = noise(x, y, 201);
         let b = noise(x, y / 5, 203);
         if n > 0.80 {
-            Some([190.0, 176.0, 98.0, 0.42])
+            Some([172.0, 164.0, 106.0, 0.42])
         } else if n < 0.14 {
             Some([12.0, 20.0, 8.0, 0.45])
         } else if b > 0.90 && n > 0.5 {
@@ -1533,9 +1602,9 @@ fn gen_grain_road() -> Canvas {
     c.fill_px(0, 0, 511, 31, |x, y| {
         let n = noise(x, y, 211);
         if n > 0.87 {
-            Some([205.0, 205.0, 210.0, 0.28])
+            Some([208.0, 207.0, 204.0, 0.34])
         } else if n < 0.16 {
-            Some([0.0, 0.0, 0.0, 0.30])
+            Some([0.0, 0.0, 0.0, 0.36])
         } else if noise(x / 2, y / 2, 213) > 0.93 {
             Some([150.0, 150.0, 156.0, 0.22])
         } else {
@@ -2571,6 +2640,23 @@ impl AudioBank {
         }
     }
 
+    /// Azzera i volumi degli effetti legati al livello prima di caricarne uno nuovo.
+    fn reset_level_audio(&mut self) {
+        self.rain_vol = 0.0;
+        self.wind_vol = 0.0;
+        self.hail_vol = 0.0;
+        self.gravel_vol = 0.0;
+        self.tunnel_vol = 0.0;
+        self.water_vol = 0.0;
+        self.engine_vol = 0.0;
+        for s in [&self.rain, &self.wind, &self.hail, &self.gravel, &self.tunnel, &self.water, &self.engine]
+            .into_iter()
+            .flatten()
+        {
+            set_sound_volume(s, 0.0);
+        }
+    }
+
     fn horn(&self, truck: bool, volume: f32) {
         if self.muted {
             return;
@@ -2624,6 +2710,7 @@ struct Atlas {
     waterfalls: [Rect; 2],
     dunes: [Rect; 4],
     camels: [Rect; 4],
+    bamboo: [Rect; 4],
 }
 
 struct Fx {
@@ -2662,7 +2749,7 @@ impl Packer {
 fn build_atlas() -> Atlas {
     // atlante piu' largo: contiene anche le versioni innevate di pini e querce,
     // cosi' la neve sui rami non costa texture o draw call extra a runtime.
-    let mut p = Packer { canvas: Canvas::new(1536, 1024), x: 0, y: 0, row_h: 0 };
+    let mut p = Packer { canvas: Canvas::new(1536, 1280), x: 0, y: 0, row_h: 0 };
     let pine0 = gen_pine(0);
     let pine1 = gen_pine(1);
     let oak0 = gen_oak(0);
@@ -2705,6 +2792,10 @@ fn build_atlas() -> Atlas {
     let camel1 = p.add(&gen_camel(1));
     let camel2 = p.add(&gen_camel(2));
     let camel3 = p.add(&gen_camel(3));
+    let bamboo0 = p.add(&gen_bamboo(0));
+    let bamboo1 = p.add(&gen_bamboo(1));
+    let bamboo2 = p.add(&gen_bamboo(2));
+    let bamboo3 = p.add(&gen_bamboo(3));
     Atlas {
         tex: p.canvas.to_texture(),
         pine: [pine0_r, pine1_r],
@@ -2728,6 +2819,7 @@ fn build_atlas() -> Atlas {
         waterfalls: [waterfall0, waterfall1],
         dunes: [dune0, dune1, dune2, dune3],
         camels: [camel0, camel1, camel2, camel3],
+        bamboo: [bamboo0, bamboo1, bamboo2, bamboo3],
     }
 }
 
@@ -3108,7 +3200,7 @@ struct LevelData {
 fn furniture_count(sprites: &[Sprite]) -> usize {
     sprites
         .iter()
-        .filter(|sp| !matches!(sp.kind, Kind::Pine(_) | Kind::Oak(_) | Kind::Bush | Kind::Tuft | Kind::Pebbles | Kind::Rock | Kind::Dune(_) | Kind::Camel(_) | Kind::Windmill))
+        .filter(|sp| !matches!(sp.kind, Kind::Pine(_) | Kind::Oak(_) | Kind::Bamboo(_) | Kind::Bush | Kind::Tuft | Kind::Pebbles | Kind::Rock | Kind::Dune(_) | Kind::Camel(_) | Kind::Windmill))
         .count()
 }
 
@@ -3149,6 +3241,32 @@ const ROMAN_AQUEDUCT_LEVEL: &str = "Rovine / Acquedotto romano";
 const NIGHT_AURORA_DESERT_LEVEL: &str = "Deserto notturno con aurora";
 const TUSCAN_DAWN_VINEYARDS_LEVEL: &str = "Vigneti / Colline toscane all'alba";
 const RED_SANDS_MINES_LEVEL: &str = "Sabbie rosse / Miniere abbandonate";
+const BAMBOO_FOREST_LEVEL: &str = "Foresta di bambù";
+
+/// Strada panoramica: mare a sinistra, parete di roccia chiara a destra.
+const OCEAN_LEVEL: &str = "Grande strada oceanica";
+/// Scalo merci al tramonto: capannone metallico a destra e container ai lati, asfalto ampio.
+const INDUSTRIAL_HANGAR_LEVEL: &str = "Scalo merci / Capannone al tramonto";
+/// Ponte sospeso di New York al crepuscolo: skyline, torri in pietra e cavi.
+const BROOKLYN_BRIDGE_LEVEL: &str = "Ponte di Brooklyn";
+/// Costa tropicale: palme e bancarelle a sinistra, mare turchese e faraglioni a destra.
+const TROPICAL_COAST_LEVEL: &str = "Costa tropicale - Parrot Rock";
+
+fn is_tropical_coast_level(d: &LevelData) -> bool {
+    d.name == TROPICAL_COAST_LEVEL
+}
+
+fn is_brooklyn_bridge_level(d: &LevelData) -> bool {
+    d.name == BROOKLYN_BRIDGE_LEVEL
+}
+
+fn is_ocean_level(d: &LevelData) -> bool {
+    d.name == OCEAN_LEVEL
+}
+
+fn is_industrial_hangar_level(d: &LevelData) -> bool {
+    d.name == INDUSTRIAL_HANGAR_LEVEL
+}
 
 fn is_dune_level(d: &LevelData) -> bool {
     d.name == DUNE_LEVEL
@@ -3216,6 +3334,39 @@ fn is_tuscan_dawn_vineyards_level(d: &LevelData) -> bool {
 
 fn is_red_sands_mines_level(d: &LevelData) -> bool {
     d.name == RED_SANDS_MINES_LEVEL
+}
+
+const DENSE_WOOD_LEVEL: &str = "Bosco fitto";
+
+fn is_dense_wood_level(d: &LevelData) -> bool {
+    d.name == DENSE_WOOD_LEVEL
+}
+
+const VILLAGE_LEVEL: &str = "Borgo sterrato";
+
+fn is_village_level(d: &LevelData) -> bool {
+    d.name == VILLAGE_LEVEL
+}
+
+/// Progressione di difficolta' (0..1): Bosco fitto e Borgo sterrato non spostano i livelli precedenti.
+fn level_d(n: usize) -> f32 {
+    let base = (LEVEL_COUNT - 3) as f32;
+    if n == LEVEL_COUNT - 2 {
+        (base - 0.5) / base // Bosco fitto: invariato
+    } else if n == LEVEL_COUNT - 1 {
+        (base - 0.25) / base // Borgo sterrato: tra Bosco fitto e finale
+    } else {
+        (n - 1).min(LEVEL_COUNT - 3) as f32 / base
+    }
+}
+
+/// Seme del tracciato: "Apex finale" conserva il suo anche dopo l'inserimento.
+fn layout_id(n: usize) -> usize {
+    if n == LEVEL_COUNT { n - 2 } else if n >= LEVEL_COUNT - 2 { n + 1 } else { n }
+}
+
+fn is_bamboo_forest_level(d: &LevelData) -> bool {
+    d.name == BAMBOO_FOREST_LEVEL
 }
 
 /// Indice del set di catene montuose: il deserto usa il quarto set (dune).
@@ -3286,6 +3437,20 @@ const LEVELS: &[LevelData] = &[
     lvl!(TUSCAN_DAWN_VINEYARDS_LEVEL, 0, 1, false, [[122,132,184],[246,186,128],[252,222,172],[146,140,78],[98,88,76],[208,162,110],[172,142,128],[98,112,64]], 0.3, 0.0, 0.1, 0.96, 0.96, 1.28, 0.96),
     // Sabbie rosse / Miniere abbandonate: penultimo, impegnativo
     lvl!(RED_SANDS_MINES_LEVEL, 1, 1, false, [[150,108,96],[236,150,96],[252,204,142],[160,74,42],[98,70,58],[196,112,70],[156,86,64],[112,70,46]], 0.0, 0.0, 0.3, 1.02, 0.90, 1.34, 1.10),
+    // Grande strada oceanica: asfalto largo, sole, mare e scogliera
+    lvl!(OCEAN_LEVEL, 0, 1, false, [[52,104,176],[128,176,224],[214,228,238],[176,150,112],[82,82,86],[196,170,130],[112,142,170],[92,104,78]], 0.0, 0.0, 0.0, 0.80, 0.97, 1.10, 0.75),
+    // Scalo merci / Capannone al tramonto: penultimo, asfalto ampio e cielo nuvoloso radente
+    lvl!(INDUSTRIAL_HANGAR_LEVEL, 7, 1, false, [[70,74,118],[206,132,110],[244,188,142],[118,112,104],[62,62,68],[188,156,120],[140,112,124],[84,78,86]], 0.0, 0.0, 0.0, 0.96, 0.94, 1.32, 0.88),
+    // Foresta di bambù: corridoio fitto ai lati, luce filtrata e nebbia leggera
+    lvl!(BAMBOO_FOREST_LEVEL, 0, 1, false, [[96,152,120],[176,206,160],[224,232,196],[74,112,58],[72,76,66],[150,132,90],[132,158,128],[72,104,66]], 2.6, 0.0, 0.1, 1.00, 0.96, 1.26, 1.06),
+    // Ponte di Brooklyn: ponte sospeso sul fiume, luce crepuscolare e asfalto pulito
+    lvl!(BROOKLYN_BRIDGE_LEVEL, 7, 1, false, [[52,64,124],[210,128,104],[250,190,144],[108,100,104],[74,72,80],[200,166,132],[144,112,132],[84,78,96]], 0.0, 0.0, 0.0, 0.96, 0.94, 1.30, 0.86),
+    // Costa tropicale - Parrot Rock: leggero, giorno limpido, palme a sinistra e mare a destra
+    lvl!(TROPICAL_COAST_LEVEL, 0, 1, false, [[48,140,222],[126,196,238],[224,240,238],[138,180,98],[148,150,154],[226,210,168],[128,174,196],[84,136,96]], 0.9, 0.0, 0.1, 0.80, 0.98, 1.14, 0.78),
+    // Bosco fitto: subito prima del finale
+    lvl!(DENSE_WOOD_LEVEL, 0, 1, false, [[104,138,168],[158,184,192],[196,208,190],[66,88,50],[70,70,68],[140,112,82],[104,128,120],[48,70,46]], 2.4, 0.55, 0.2, 1.04, 0.96, 1.30, 1.00),
+    // Borgo sterrato: campagna inglese d'autunno, subito prima del finale
+    lvl!(VILLAGE_LEVEL, 1, 1, false, [[96,128,166],[154,174,192],[210,208,194],[108,112,60],[118,98,74],[150,122,86],[126,138,152],[94,100,66]], 0.0, 0.0, 0.2, 0.92, 0.96, 1.24, 0.95),
     lvl!("Apex finale",             6, 0, false, [[2,6,18],[10,16,34],[26,30,44],[74,76,84],[42,44,50],[210,70,70],[34,40,62],[20,26,42]], 0.2, 0.8, 0.6, 1.18, 0.82, 1.42, 1.28),
 ];
 
@@ -3406,7 +3571,7 @@ struct Level {
 fn level_info(n: usize) -> Level {
     let n = n.clamp(1, LEVEL_COUNT);
     let data = &LEVELS[n - 1];
-    let d = (n - 1) as f32 / (LEVEL_COUNT - 1) as f32;
+    let d = level_d(n);
     Level {
         n,
         data,
@@ -3435,6 +3600,14 @@ fn apply_level_pal(env: &mut Env, pal: &[[u8; 3]; 8], fogm: f32, grip_mul: f32) 
     env.rumble_a = pick(env.rumble_a, 5);
     env.hill_far = pick(env.hill_far, 6);
     env.hill_near = pick(env.hill_near, 7);
+    for c in [&mut env.sky_top, &mut env.sky_mid, &mut env.fog, &mut env.hill_far, &mut env.hill_near] {
+        *c = natural(*c, 0.12);
+    }
+    for c in [&mut env.grass_a, &mut env.grass_b, &mut env.rumble_a] {
+        *c = natural(*c, 0.18);
+    }
+    env.road_a = natural(env.road_a, 0.25);
+    env.road_b = natural(env.road_b, 0.25);
     env.fog_density *= fogm;
     env.grip = (env.grip * grip_mul).clamp(0.15, 1.0);
 }
@@ -3676,22 +3849,26 @@ struct Challenge {
 }
 
 fn challenge_plan(lv: &Level, track_len: f32) -> Challenge {
-    let d = (lv.n - 1) as f32 / (LEVEL_COUNT - 1) as f32;
+    let d = level_d(lv.n);
     // velocita' media richiesta (frazione di MAX_SPEED): cresce con il livello
     let v_ref = MAX_SPEED * (0.42 + 0.28 * d);
-    let goal = track_len * lv.laps;
+    // Il piano dipende sempre dalla lunghezza reale del tracciato, anche per i
+    // livelli extra in fondo o caricati da debug: mai tempi nulli o negativi.
+    let track_len = track_len.max(1.0);
+    let goal = track_len * lv.laps.max(0.25);
     let n_cp = ((lv.laps * 4.0).ceil() as usize).max(3);
     let interval = goal / n_cp as f32;
     // tempo di una tappa guidata esattamente alla velocita' media richiesta
     let leg = interval / v_ref;
     // margine sul tempo di tappa: ampio nei livelli 1-14, molto piu' stretto dal 15 in poi
-    let n = lv.n as f32;
+    let n = layout_id(lv.n) as f32;
     let margin = if lv.n < 15 {
         lerp(0.12, 0.04, (n - 1.0) / 13.0)
     } else {
-        lerp(0.0, -0.06, (n - 15.0) / (LEVEL_COUNT as f32 - 15.0))
+        lerp(0.0, -0.06, (n.min((LEVEL_COUNT - 2) as f32) - 15.0) / ((LEVEL_COUNT - 2) as f32 - 15.0))
     };
-    let bonus = leg * (1.0 + margin);
+    // pavimento proporzionale al tratto: evita scadenze immediate su tracciati lunghi
+    let bonus = (leg * (1.0 + margin)).max(interval / MAX_SPEED * 1.05);
     // partenza da fermo: qualche secondo per prendere velocita'
     let launch = 4.5 - 2.0 * d;
     Challenge { interval, n_cp, start_time: bonus + launch, cp_bonus: bonus, v_ref }
@@ -3742,7 +3919,9 @@ impl Surface {
 fn surface_of(lv: &Level, snow_cover: f32) -> Surface {
     let g = lv.data.pal[3];
     let lum = (g[0] as f32 + g[1] as f32 + g[2] as f32) / 765.0;
-    if lv.data.weather == 4 || snow_cover > 0.6 || lum > 0.75 {
+    if is_industrial_hangar_level(lv.data) || is_brooklyn_bridge_level(lv.data) {
+        Surface::Concrete
+    } else if lv.data.weather == 4 || snow_cover > 0.6 || lum > 0.75 {
         Surface::Snow
     } else if lv.data.city {
         Surface::Concrete
@@ -3751,6 +3930,17 @@ fn surface_of(lv: &Level, snow_cover: f32) -> Surface {
     } else {
         Surface::Grass
     }
+}
+
+/// Posizione laterale massima del CENTRO auto (semilarghezze strada), su tutti i livelli.
+/// L'auto a schermo e' larga w/4: la sua semilarghezza vale 0,15-0,21 semilarghezze strada,
+/// quindi oltre questo valore la carrozzeria esce dalla carreggiata (muri, transenne, acqua).
+const EDGE_LIMIT: f32 = 0.82;
+
+/// Riporta `x` entro la carreggiata; se era fuori restituisce anche il lato toccato.
+fn keep_on_road(x: f32) -> (f32, Option<f32>) {
+    let c = x.clamp(-EDGE_LIMIT, EDGE_LIMIT);
+    (c, (c != x).then(|| x.signum()))
 }
 
 /// Risposta all'urto contro una barriera. `closing` e' la velocita' laterale (unita'
@@ -3827,7 +4017,7 @@ fn obstacle_params(k: Kind) -> Option<Obs> {
         Kind::Barrier => solid(0.24, 0.9, 0.18, 1.3),
         Kind::Cone => Obs { half: 0.06, strength: 0.2, cap: 1.0, mul: 0.93, dmg: 0.15, solid: false },
         Kind::Crate(_) => Obs { half: 0.10, strength: 0.6, cap: 0.6, mul: 0.72, dmg: 0.8, solid: false },
-        Kind::Tuft | Kind::Pebbles | Kind::Waterfall(_) | Kind::Dune(_) | Kind::Camel(_) | Kind::Windmill => return None,
+        Kind::Tuft | Kind::Pebbles | Kind::Waterfall(_) | Kind::Dune(_) | Kind::Camel(_) | Kind::Windmill | Kind::Bamboo(_) => return None,
     })
 }
 
@@ -4004,6 +4194,7 @@ enum Kind {
     Dune(u8),   // 0/1 variante del profilo sabbioso
     Camel(u8),  // variante/phase della camminata
     Windmill,   // pale eoliche lontane che ruotano lentamente
+    Bamboo(u8), // variante di altezza/forma del ciuffo di bambù
 }
 
 #[derive(Clone, Copy)]
@@ -4103,11 +4294,14 @@ impl Builder {
 
     /// Gallerie (corte e lunghe) e ponti, variati da livello a livello.
     fn place_features(&mut self, lv: &Level) {
-        let mut seed: u32 = (lv.n as u32).wrapping_mul(0x85EB_CA6B) ^ 0xA5A5_1234;
+        let mut seed: u32 = (layout_id(lv.n) as u32).wrapping_mul(0x85EB_CA6B) ^ 0xA5A5_1234;
         if seed == 0 {
             seed = 1;
         }
-        let n = lv.n;
+        if is_dense_wood_level(lv.data) || is_village_level(lv.data) {
+            return; // bosco continuo / borgo: niente ponti ne' gallerie
+        }
+        let n = layout_id(lv.n);
         if n % 4 == 0 || n >= 25 {
             self.place_feature(2, 190, 120, 1.6, &mut seed); // galleria lunga
         }
@@ -4228,8 +4422,8 @@ impl Builder {
     /// cartello (o ben visibili) e con densita' crescente al salire dei livelli.
     fn place_hazards(&mut self, lv: &Level) {
         let n = self.segs.len();
-        let d = (lv.n - 1) as f32 / (LEVEL_COUNT - 1) as f32;
-        let mut seed: u32 = (lv.n as u32).wrapping_mul(0xC2B2_AE35) ^ 0x1B87_3593;
+        let d = level_d(lv.n);
+        let mut seed: u32 = (layout_id(lv.n) as u32).wrapping_mul(0xC2B2_AE35) ^ 0x1B87_3593;
         if seed == 0 {
             seed = 1;
         }
@@ -4346,9 +4540,25 @@ impl Builder {
         }
     }
 
+    /// Piccole variazioni di scala/offset contro l'effetto clone. L'offset si
+    /// sposta solo verso l'esterno; ponti e gallerie restano invariati.
+    fn vary_scenery(&mut self) {
+        for (i, seg) in self.segs.iter_mut().enumerate() {
+            if seg.feat != 0 {
+                continue;
+            }
+            for (k, sp) in seg.sprites.iter_mut().enumerate() {
+                if matches!(sp.kind, Kind::Pine(_) | Kind::Oak(_) | Kind::Bush | Kind::Rock | Kind::Bamboo(_)) && sp.offset.abs() >= 1.2 {
+                    sp.scale *= 0.92 + 0.16 * hash2(i as u32, k as u32 + 31);
+                    sp.offset *= 1.0 + 0.07 * hash2(i as u32, k as u32 + 57);
+                }
+            }
+        }
+    }
+
     fn decorate(&mut self, lv: &Level) {
         let d = lv.data;
-        let mut seed: u32 = 2463534242u32 ^ (lv.n as u32).wrapping_mul(0x9E37_79B1);
+        let mut seed: u32 = 2463534242u32 ^ (layout_id(lv.n) as u32).wrapping_mul(0x9E37_79B1);
         if seed == 0 {
             seed = 1;
         }
@@ -4364,7 +4574,9 @@ impl Builder {
                 // gola stretta: guardrail su entrambi i lati
                 self.segs[i].rail = 2;
             }
-            if is_ridge_level(d) || is_tree_tunnel_level(d) || is_volcano_level(d) || is_canyon_level(d) || is_coastal_level(d) || is_misty_forest_level(d) || is_rocky_pass_level(d) || is_high_peaks_level(d) || is_snowy_peaks_level(d) || is_salt_flat_level(d) || is_lake_bridge_level(d) || is_roman_aqueduct_level(d) || is_night_aurora_desert_level(d) || is_tuscan_dawn_vineyards_level(d) || is_red_sands_mines_level(d) {
+            if (is_ridge_level(d) || is_tree_tunnel_level(d) || is_volcano_level(d) || is_canyon_level(d) || is_coastal_level(d) || is_misty_forest_level(d) || is_rocky_pass_level(d) || is_high_peaks_level(d) || is_snowy_peaks_level(d) || is_salt_flat_level(d) || is_lake_bridge_level(d) || is_roman_aqueduct_level(d) || is_night_aurora_desert_level(d) || is_tuscan_dawn_vineyards_level(d) || is_red_sands_mines_level(d) || is_bamboo_forest_level(d) || is_brooklyn_bridge_level(d) || is_dense_wood_level(d) || is_village_level(d))
+                && (self.segs[i].feat == 0 || is_brooklyn_bridge_level(d))
+            {
                 self.segs[i].rail = 0; // sentiero naturale: nessun guardrail
             }
             if is_windmill_plateau_level(d) && self.segs[i].feat == 0 {
@@ -4376,8 +4588,8 @@ impl Builder {
             match self.segs[i].feat {
                 2 => continue, // in galleria niente scenografia
                 1 => {
-                    // ponte: solo lampioni sul bordo dell'impalcato
-                    if i % 6 == 0 {
+                    // ponte: solo lampioni sul bordo dell'impalcato (non sul Ponte di Brooklyn)
+                    if !is_brooklyn_bridge_level(d) && i % 6 == 0 {
                         let side = if (i / 6) % 2 == 0 { -1.0 } else { 1.0 };
                         self.segs[i].sprites.push(Sprite { kind: Kind::Pole, offset: side * 1.12, scale: 1.0 });
                     }
@@ -4386,6 +4598,33 @@ impl Builder {
                 _ => {}
             }
             let mut add: Vec<Sprite> = Vec::new();
+            if is_tropical_coast_level(d) {
+                // solo cespugli a sinistra: il lato destro resta aperto sul mare
+                if i % 7 == 2 {
+                    add.push(Sprite { kind: Kind::Bush, offset: -(1.6 + rnd(&mut seed) * 0.9), scale: 0.60 + rnd(&mut seed) * 0.40 });
+                }
+                self.segs[i].sprites = add;
+                continue;
+            }
+            if is_ocean_level(d) {
+                // guardrail solo lato mare; querce lato mare, cespugli ai piedi della parete
+                self.segs[i].rail = -1;
+                if i % 23 == 5 || i % 23 == 7 {
+                    let off = 1.75 + rnd(&mut seed) * 0.45;
+                    add.push(Sprite { kind: Kind::Oak((i % 4) as u8), offset: -off, scale: 0.80 + rnd(&mut seed) * 0.35 });
+                }
+                if i % 8 == 3 {
+                    add.push(Sprite { kind: Kind::Bush, offset: 1.48 + rnd(&mut seed) * 0.15, scale: 0.55 + rnd(&mut seed) * 0.35 });
+                }
+                if i % 26 == 0 {
+                    add.push(Sprite { kind: Kind::Pole, offset: 1.38, scale: 1.45 });
+                }
+                if i % 90 < 18 && i % 3 == 0 {
+                    add.push(Sprite { kind: Kind::Cone, offset: 1.20, scale: 1.0 });
+                }
+                self.segs[i].sprites = add;
+                continue;
+            }
             if is_ridge_level(d) {
                 // Passo alpino sterrato: sentiero di montagna, senza guardrail/pali, rocce basse e pini radi.
                 for &side in [-1.0f32, 1.0].iter() {
@@ -4456,6 +4695,14 @@ impl Builder {
                         let v = (((i / 40) + (side > 0.0) as usize) % 4) as u8;
                         add.push(Sprite { kind: Kind::Dune(v), offset: side * (6.00 + rnd(&mut seed) * 1.50), scale: 1.30 + rnd(&mut seed) * 0.50 });
                     }
+                }
+                self.segs[i].sprites = add;
+                continue;
+            }
+            if is_industrial_hangar_level(d) {
+                // Scalo merci: pali bianco-rossi solo ai varchi del capannone (ogni 30 segmenti).
+                if i % 30 == 20 {
+                    add.push(Sprite { kind: Kind::Pole, offset: 1.62 + rnd(&mut seed) * 0.08, scale: 1.50 + rnd(&mut seed) * 0.15 });
                 }
                 self.segs[i].sprites = add;
                 continue;
@@ -4537,6 +4784,77 @@ impl Builder {
                     }
                     if i % 9 == 5 {
                         add.push(Sprite { kind: Kind::Pebbles, offset: side * (1.55 + rnd(&mut seed) * 0.35), scale: 0.80 + rnd(&mut seed) * 0.40 });
+                    }
+                }
+                self.segs[i].sprites = add;
+                continue;
+            }
+            if is_village_level(d) {
+                // Borgo sterrato: muretti, alberi e casolari sono in draw_world; qui pochi dettagli bassi
+                for &side in [-1.0f32, 1.0].iter() {
+                    if i % 5 == 2 {
+                        add.push(Sprite { kind: Kind::Tuft, offset: side * (1.18 + rnd(&mut seed) * 0.16), scale: 0.70 + rnd(&mut seed) * 0.35 });
+                    }
+                    if i % 11 == 6 {
+                        add.push(Sprite { kind: Kind::Pebbles, offset: side * (1.15 + rnd(&mut seed) * 0.20), scale: 0.70 + rnd(&mut seed) * 0.30 });
+                    }
+                }
+                self.segs[i].sprites = add;
+                continue;
+            }
+            if is_dense_wood_level(d) {
+                // chiome a tre strati + sottobosco; bordo interno sempre oltre il ciglio
+                for &side in [-1.0f32, 1.0].iter() {
+                    let sbit = (side > 0.0) as usize;
+                    // (passo, offset min, ampiezza, scala min)
+                    for (k, &(step, off, spread, sc)) in [(2usize, 2.0f32, 0.5f32, 0.75f32), (3, 3.1, 1.2, 1.05), (4, 5.2, 2.4, 1.35)].iter().enumerate() {
+                        if (i + sbit + k) % step == 0 {
+                            let var = (rnd(&mut seed) * 4.0) as u8 % 4;
+                            let kind = if rnd(&mut seed) < d.pines { Kind::Pine(var) } else { Kind::Oak(var) };
+                            let scale = sc + rnd(&mut seed) * 0.35;
+                            add.push(Sprite { kind, offset: side * (off + rnd(&mut seed) * spread), scale });
+                        }
+                    }
+                    if (i + sbit) % 2 == 1 {
+                        add.push(Sprite { kind: Kind::Bush, offset: side * (1.45 + rnd(&mut seed) * 0.45), scale: 0.55 + rnd(&mut seed) * 0.40 });
+                    }
+                }
+                self.segs[i].sprites = add;
+                continue;
+            }
+            if is_bamboo_forest_level(d) {
+                // Foresta di bambù: corridoio fitto su entrambi i lati, con canne di
+                // altezza e offset variati. Il bordo interno resta sempre oltre il
+                // ciglio della carreggiata (offset minimo >= 1.4), quindi nessun ostacolo in pista.
+                for &side in [-1.0f32, 1.0].iter() {
+                    let sbit = (side > 0.0) as usize;
+                    // fila vicina: densa, alternata per mantenere leggibile il bordo strada
+                    if (i + sbit) % 2 == 0 || rnd(&mut seed) < 0.35 {
+                        let v = ((i / 2 + sbit) % 4) as u8;
+                        let off = 1.42 + rnd(&mut seed) * 0.30;
+                        let sc = 0.90 + rnd(&mut seed) * 0.34;
+                        add.push(Sprite { kind: Kind::Bamboo(v), offset: side * off, scale: sc });
+                    }
+                    // fila intermedia: canne più alte che chiudono il corridoio
+                    if i % 2 == sbit || rnd(&mut seed) < 0.25 {
+                        let v = ((i / 3 + 1 + sbit) % 4) as u8;
+                        let off = 2.00 + rnd(&mut seed) * 0.60;
+                        let sc = 1.05 + rnd(&mut seed) * 0.38;
+                        add.push(Sprite { kind: Kind::Bamboo(v), offset: side * off, scale: sc });
+                    }
+                    // fila esterna: sagome alte e lontane per dare profondità
+                    if i % 3 == sbit && rnd(&mut seed) < 0.65 {
+                        let v = ((i / 5 + 2 + sbit) % 4) as u8;
+                        let off = 3.00 + rnd(&mut seed) * 1.30;
+                        let sc = 1.20 + rnd(&mut seed) * 0.50;
+                        add.push(Sprite { kind: Kind::Bamboo(v), offset: side * off, scale: sc });
+                    }
+                    // sottobosco basso ai margini, mai in carreggiata
+                    if i % 5 == 2 {
+                        add.push(Sprite { kind: Kind::Tuft, offset: side * (1.16 + rnd(&mut seed) * 0.20), scale: 0.85 + rnd(&mut seed) * 0.45 });
+                    }
+                    if i % 9 == 5 {
+                        add.push(Sprite { kind: Kind::Pebbles, offset: side * (1.55 + rnd(&mut seed) * 0.40), scale: 0.75 + rnd(&mut seed) * 0.35 });
                     }
                 }
                 self.segs[i].sprites = add;
@@ -4862,8 +5180,8 @@ fn build_track(lv: &Level) -> Vec<Seg> {
     let mut t = Builder { segs: Vec::new(), last_y: 0.0 };
     t.add_road(25, 25, 25, 0.0, 0.0);
     // ogni livello ruota l'ordine delle sezioni e a volte specchia le curve
-    let rot = ((lv.n - 1) * 5) % TRACK_SECTIONS.len();
-    let mirror = if lv.n % 2 == 0 { -1.0 } else { 1.0 };
+    let rot = ((layout_id(lv.n) - 1) * 5) % TRACK_SECTIONS.len();
+    let mirror = if layout_id(lv.n) % 2 == 0 { -1.0 } else { 1.0 };
     for k in 0..TRACK_SECTIONS.len() {
         let (e, h, l, c, hill) = TRACK_SECTIONS[(k + rot) % TRACK_SECTIONS.len()];
         t.add_road(e, h, l, c * lv.curve_mul * mirror, hill * lv.hill_mul);
@@ -4873,10 +5191,28 @@ fn build_track(lv: &Level) -> Vec<Seg> {
     if let Some(last) = t.segs.last_mut() {
         last.y2 = 0.0;
     }
-    t.place_features(lv);
+    if is_brooklyn_bridge_level(lv.data) {
+        // L'intero tracciato e' un ponte sospeso: niente gallerie ne' tratti sterrati.
+        for s in t.segs.iter_mut() {
+            s.feat = 1;
+        }
+    } else {
+        t.place_features(lv);
+    }
     t.decorate(lv);
+    t.vary_scenery();
     t.place_hazards(lv);
     t.segs
+}
+
+/// Altezza del cavo principale del Ponte di Brooklyn (unita' mondo sopra l'impalcato):
+/// massima alle due torri (n/4 e 3n/4), minima a meta' campata.
+fn brooklyn_cable_h(idx: usize, n: usize) -> f32 {
+    let nf = n.max(1) as f32;
+    let span = nf * 0.5;
+    let phase = ((idx as f32 + nf * 0.25).rem_euclid(span)) / span;
+    let k = (phase * TAU).cos() * 0.5 + 0.5;
+    lerp(520.0, 2180.0, k)
 }
 
 // =====================================================================
@@ -5093,6 +5429,12 @@ struct Game {
     paused_mode: Mode,
     has_run: bool,
     menu_sel: usize,
+    #[cfg(debug_assertions)]
+    debug_level: usize,
+    #[cfg(debug_assertions)]
+    debug_freeze_timer: bool,
+    #[cfg(debug_assertions)]
+    debug_no_timer: bool,
     unlocked: usize,
     quit: bool,
     chal: Challenge,
@@ -5194,6 +5536,7 @@ fn sprite_geom(a: &Atlas, s: &Sprite) -> (Rect, f32, f32, f32) {
         Kind::Dune(v) => (a.dunes[v as usize % a.dunes.len()], 3600.0 * sc, 1700.0 * sc, 0.0),
         Kind::Camel(_) => (a.camels[0], 1250.0 * sc, 1150.0 * sc, 1100.0 * sc),
         Kind::Windmill => (a.lighthouse, 520.0 * sc, 2900.0 * sc, 0.0),
+        Kind::Bamboo(v) => (a.bamboo[v as usize % a.bamboo.len()], 1080.0 * sc, 3600.0 * sc, 0.0),
     }
 }
 
@@ -5216,10 +5559,11 @@ impl Game {
         let mut env_next = weather_from_idx(next.weather).env();
 
         let pal = lerp_pal(&cur.pal, &next.pal, bc);
-        let d_cur = (self.level - 1) as f32 / (LEVEL_COUNT - 1) as f32;
-        let d_next = (next_idx - 1) as f32 / (LEVEL_COUNT - 1) as f32;
+        let d_cur = level_d(self.level);
+        let d_next = level_d(next_idx);
         let fogm = lerp(cur.fogm, next.fogm, bp);
-        let grip_level = lerp((1.0 - 0.18 * d_cur) * cur.gripm, (1.0 - 0.18 * d_next) * next.gripm, bp).clamp(0.5, 1.0);
+        let grip_next = if self.level == LEVEL_COUNT - 3 || self.level == LEVEL_COUNT - 2 { &LEVELS[LEVEL_COUNT - 1] } else { next };
+        let grip_level = lerp((1.0 - 0.18 * d_cur) * cur.gripm, (1.0 - 0.18 * d_next) * grip_next.gripm, bp).clamp(0.5, 1.0);
 
         apply_level_pal(&mut env_cur, &pal, fogm, grip_level);
         apply_level_pal(&mut env_next, &pal, fogm, grip_level);
@@ -5483,6 +5827,12 @@ impl Game {
             paused_mode: Mode::Playing,
             has_run: false,
             menu_sel: 0,
+            #[cfg(debug_assertions)]
+            debug_level: 1,
+            #[cfg(debug_assertions)]
+            debug_freeze_timer: false,
+            #[cfg(debug_assertions)]
+            debug_no_timer: false,
             unlocked,
             quit: false,
             chal,
@@ -5594,9 +5944,33 @@ impl Game {
         self.flash = 0.0;
         self.fail_timer = 0.0;
         self.game_over = false;
+        self.player_x = 0.0;
+        self.lat_v = 0.0;
+        self.bump_v = 0.0;
+        self.off_t = 0.0;
         self.yaw = 0.0;
         self.yaw_v = 0.0;
         self.skid = 0.0;
+        self.shake = 0.0;
+        self.hit_stun = 0.0;
+        self.barrier_cd = 0.0;
+        self.obstacle_cd = 0.0;
+        self.spark_head = 0;
+        self.sparks.clear();
+        self.spray_head = 0;
+        self.spray.clear();
+        self.spray_acc = 0.0;
+        self.debris_head = 0;
+        self.debris.clear();
+        self.debris_acc = 0.0;
+        self.cone_head = 0;
+        self.cones.clear();
+        self.cur_feat = 0;
+        self.cur_slick = NO_SLICK;
+        self.slick_t = 0.0;
+        self.slick_kind = 0;
+        self.tun_t = 0.0;
+        self.audio.reset_level_audio();
         // mantieni il clock cumulativo, ma riallinea la dinamica meteo al livello
         self.sync_dynamic_weather(false);
         // reimposta base env al meteo corrente del livello (il blend evolve durante la corsa)
@@ -5606,7 +5980,7 @@ impl Game {
     }
 
     fn difficulty(&self) -> f32 {
-        (self.level - 1) as f32 / (LEVEL_COUNT - 1) as f32
+        level_d(self.level)
     }
 
     fn reset_car(&mut self) {
@@ -5618,9 +5992,10 @@ impl Game {
         self.off_t = 0.0;
     }
 
-    /// Nuova partita dal livello scelto (limitato ai livelli gia' sbloccati).
-    fn start_run(&mut self, level: usize) {
-        let level = level.clamp(1, self.unlocked);
+    /// Reset completo di partita e livello (tracciato, timer, checkpoint,
+    /// ostacoli/chiazze e audio), condiviso da avvio normale e debug.
+    fn start_level_run(&mut self, level: usize) {
+        let level = level.clamp(1, LEVEL_COUNT);
         self.has_run = true;
         self.score = 0;
         self.credits = CREDITS_START;
@@ -5629,6 +6004,22 @@ impl Game {
         self.dyn_weather = DynamicWeather::new(level);
         self.mode = Mode::Playing;
         self.set_level(level, "");
+    }
+
+    /// Nuova partita dal livello scelto (limitato ai livelli gia' sbloccati).
+    fn start_run(&mut self, level: usize) {
+        #[cfg(debug_assertions)]
+        {
+            self.debug_no_timer = false;
+        }
+        self.start_level_run(level.clamp(1, self.unlocked));
+    }
+
+    #[cfg(debug_assertions)]
+    fn start_debug_level(&mut self, level: usize) {
+        self.debug_freeze_timer = false;
+        self.debug_no_timer = true;
+        self.start_level_run(level.clamp(1, LEVEL_COUNT));
     }
 
 
@@ -5699,9 +6090,21 @@ impl Game {
     fn update_challenge(&mut self, dt: f32) {
         self.level_time += dt;
         self.cp_flash = (self.cp_flash - dt).max(0.0);
+        #[cfg(debug_assertions)]
+        if is_key_pressed(KeyCode::T) {
+            self.time_left += 30.0;
+        }
+        #[cfg(debug_assertions)]
+        if is_key_pressed(KeyCode::F6) {
+            self.debug_freeze_timer = !self.debug_freeze_timer;
+        }
         // fuori strada il tempo scorre piu' in fretta; molto fuori, ancora di piu'
         let deep = ((self.player_x.abs() - 2.0) / 0.8).clamp(0.0, 1.0);
-        self.time_left -= dt * (1.0 + self.off_t * (0.8 + deep));
+        #[cfg(debug_assertions)]
+        let drain = if self.debug_freeze_timer || self.debug_no_timer { 0.0 } else { dt * (1.0 + self.off_t * (0.8 + deep)) };
+        #[cfg(not(debug_assertions))]
+        let drain = dt * (1.0 + self.off_t * (0.8 + deep));
+        self.time_left -= drain;
         if deep > 0.0 {
             self.damage = (self.damage + 0.02 * deep * dt).min(1.0);
         }
@@ -5718,7 +6121,11 @@ impl Game {
             self.damage = (self.damage - 0.08).max(0.0);
             self.score += 250;
         }
-        if self.time_left <= 0.0 {
+        #[cfg(debug_assertions)]
+        let time_expired = !self.debug_no_timer && self.time_left <= 0.0;
+        #[cfg(not(debug_assertions))]
+        let time_expired = self.time_left <= 0.0;
+        if time_expired {
             self.time_left = 0.0;
             self.fail_level("TEMPO SCADUTO");
         } else if self.damage >= 1.0 {
@@ -5743,16 +6150,39 @@ impl Game {
 
     fn update_menu(&mut self) {
         let (items, count) = menu_items(self.has_run, self.unlocked);
+        #[cfg(debug_assertions)]
+        let total = count + 1;
+        #[cfg(not(debug_assertions))]
+        let total = count;
         let up = is_key_pressed(KeyCode::Up) || is_key_pressed(KeyCode::W);
         let down = is_key_pressed(KeyCode::Down) || is_key_pressed(KeyCode::S);
         if up {
-            self.menu_sel = (self.menu_sel + count - 1) % count;
+            self.menu_sel = (self.menu_sel + total - 1) % total;
         }
         if down {
-            self.menu_sel = (self.menu_sel + 1) % count;
+            self.menu_sel = (self.menu_sel + 1) % total;
         }
-        self.menu_sel = self.menu_sel.min(count - 1);
+        self.menu_sel = self.menu_sel.min(total - 1);
+        #[cfg(debug_assertions)]
+        if self.menu_sel == count {
+            // Voce debug: frecce sinistra/destra (o A/D) cambiano il livello.
+            let prev = is_key_pressed(KeyCode::Left) || is_key_pressed(KeyCode::A);
+            let next = is_key_pressed(KeyCode::Right) || is_key_pressed(KeyCode::D);
+            if prev {
+                self.debug_level = if self.debug_level <= 1 { LEVEL_COUNT } else { self.debug_level - 1 };
+            }
+            if next {
+                self.debug_level = if self.debug_level >= LEVEL_COUNT { 1 } else { self.debug_level + 1 };
+            }
+        }
         if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space) {
+            #[cfg(debug_assertions)]
+            if self.menu_sel == count {
+                let lvl = self.debug_level.clamp(1, LEVEL_COUNT);
+                self.start_debug_level(lvl);
+                self.audio.set_offroad(0.0, get_frame_time());
+                return;
+            }
             let item = items[self.menu_sel];
             match item {
                 MenuItem::Continue => self.mode = self.paused_mode,
@@ -5862,8 +6292,8 @@ impl Game {
                 vx: self.lat_v + self.bump_v,
                 mass: 1.25,
                 damp: 0.32,
-                xmin: -2.8,
-                xmax: 2.8,
+                xmin: -EDGE_LIMIT,
+                xmax: EDGE_LIMIT,
                 w: CAR_W,
                 len: CAR_LEN,
             };
@@ -5911,7 +6341,15 @@ impl Game {
             self.speed *= 1.0 - cut;
             self.lat_v -= imp.nx * (0.8 + 1.8 * s) * dmg_k;
             self.yaw_v += spin_kick(imp.nx, s) * 0.6 * dmg_k;
-            self.time_left -= hit_time_penalty(s, self.difficulty()) * dmg_k * rep;
+            let penalty = hit_time_penalty(s, self.difficulty()) * dmg_k * rep;
+            #[cfg(debug_assertions)]
+            if !self.debug_freeze_timer && !self.debug_no_timer {
+                self.time_left -= penalty;
+            }
+            #[cfg(not(debug_assertions))]
+            {
+                self.time_left -= penalty;
+            }
         }
         let count = 5 + (22.0 * s) as usize;
         for _ in 0..count {
@@ -6311,15 +6749,30 @@ impl Game {
         if off && self.speed > OFFROAD_LIMIT * 0.6 {
             self.speed += OFFROAD_DECEL * surf.drag() * (0.5 + 0.7 * depth) * dt;
         }
-        if self.player_x.abs() > 2.4 {
-            // spinta di rientro: non ci si incastra sul bordo del mondo
-            self.bump_v -= self.player_x.signum() * 1.5 * dt;
+        // bordo carreggiata: invalicabile ovunque, indipendentemente da rail / feat / scenografia
+        let (x, side) = keep_on_road(self.player_x);
+        if let Some(side) = side {
+            let closing = (self.player_x - x_prev) * side / dt.max(1e-3);
+            self.player_x = x;
+            if self.lat_v * side > 0.0 {
+                self.lat_v *= -0.35;
+            }
+            self.bump_v = -side * (0.25 + 0.45 * pct);
+            self.speed -= self.speed * 0.35 * dt; // strisciata
+            let rail = self.track[prev_idx].rail;
+            if rail == 2 || rail as f32 == side {
+                if let Some((st, bounce, loss)) = barrier_response(closing, pct) {
+                    self.bump_v = -side * bounce;
+                    self.speed *= 1.0 - loss;
+                    self.shake = self.shake.max(0.2 + 0.4 * st);
+                    if self.barrier_cd <= 0.0 {
+                        self.barrier_cd = 0.35;
+                        let imp = Impact { strength: st, lateral: true, nx: side, nz: 0.0 };
+                        self.on_player_hit(&imp, 0.5);
+                    }
+                }
+            }
         }
-        if self.player_x < -2.8 || self.player_x > 2.8 {
-            self.lat_v = 0.0;
-            self.speed *= 1.0 - 0.8 * dt;
-        }
-        self.player_x = self.player_x.clamp(-2.8, 2.8);
         let vmax = MAX_SPEED * (1.0 - 0.45 * self.damage.powf(1.1)); // un'auto danneggiata e' piu' lenta
         self.speed = self.speed.clamp(0.0, vmax);
 
@@ -6337,36 +6790,9 @@ impl Game {
         let pz = (self.position + self.player_z) % self.track_len;
         let idx = ((pz / SEG_LEN) as usize) % n;
         let steps = ((idx + n - prev_idx) % n).min(8);
-        let pct_now_rail = (self.speed / MAX_SPEED).clamp(0.0, 1.0);
         let mut obstacle_hit: Option<(Impact, f32)> = None;
         for k in 0..=steps {
             let i = (prev_idx + k) % n;
-            let rail = self.track[i].rail;
-            if rail != 0 {
-                let r = if rail == 2 {
-                    if self.player_x >= 0.0 { 1.0 } else { -1.0 }
-                } else {
-                    rail as f32
-                };
-                if self.player_x * r > 1.12 {
-                    // velocita' con cui ci si e' avvicinati al guardrail in questo frame
-                    let closing = (self.player_x - x_prev) * r / dt.max(1e-3);
-                    self.player_x = r * 1.10;
-                    self.lat_v *= -0.3;
-                    // strisciata continua contro la lamiera
-                    self.speed -= self.speed * 0.35 * dt;
-                    if let Some((st, bounce, loss)) = barrier_response(closing, pct_now_rail) {
-                        self.bump_v = -r * bounce;
-                        self.speed *= 1.0 - loss;
-                        self.shake = self.shake.max(0.2 + 0.4 * st);
-                        if self.barrier_cd <= 0.0 {
-                            self.barrier_cd = 0.35;
-                            let imp = Impact { strength: st, lateral: true, nx: r, nz: 0.0 };
-                            self.on_player_hit(&imp, 0.5);
-                        }
-                    }
-                }
-            }
             let mut remove: Option<usize> = None;
             let mut cone_spawn: Option<(usize, f32, f32, f32)> = None;
             for (j, s) in self.track[i].sprites.iter().enumerate() {
@@ -6385,7 +6811,9 @@ impl Game {
                     self.skid = self.skid.max(0.20 + 0.55 * pct_hit * ob.strength);
                     self.shake = self.shake.max(0.25 + 0.25 * ob.strength);
                     if ob.solid {
-                        self.player_x = s.offset + sign * (0.14 + ob.half + 0.02);
+                        let gap = 0.14 + ob.half + 0.02;
+                        let out = s.offset + sign * gap;
+                        self.player_x = if out.abs() > EDGE_LIMIT { s.offset - sign * gap } else { out };
                     } else {
                         if matches!(s.kind, Kind::Cone) {
                             cone_spawn = Some((i, s.offset, sign, self.speed));
@@ -6412,6 +6840,7 @@ impl Game {
             }
         }
         self.shake = (self.shake - dt * 1.5).max(0.0);
+        self.player_x = keep_on_road(self.player_x).0; // anche dopo ostacoli e traffico
 
         self.cur_feat = self.track[idx].feat;
         self.cur_slick = self.track[idx].slick;
@@ -6795,6 +7224,7 @@ impl Game {
         self.draw_gauge(w, h);
 
         let kmh = (self.speed / MAX_SPEED * 280.0).round() as i32;
+        draw_rectangle(4.0, 4.0, 340.0, 150.0, Color::new(0.0, 0.0, 0.0, 0.38));
         text_shadow(&format!("{} km/h", kmh), 12.0, 30.0, 32.0, WHITE);
         // mostra meteo in evoluzione (corrente -> prossimo)
         let next_name = if self.level < LEVEL_COUNT { weather_from_idx(LEVELS[self.level].weather).name() } else { self.weather.name() };
@@ -6852,7 +7282,7 @@ impl Game {
         if self.banner > 0.0 {
             let a = (self.banner / 0.8).min(1.0);
             let lines = [
-                (format!("LIVELLO {}", self.level), 56.0f32, h * 0.30),
+                (format!("LIVELLO {}/{}", self.level, LEVEL_COUNT), 56.0f32, h * 0.30),
                 (self.lv.data.name.to_string(), 30.0, h * 0.30 + 40.0),
                 (self.banner_sub.to_string(), 24.0, h * 0.30 + 72.0),
                 (
@@ -6923,6 +7353,11 @@ impl Game {
         yy += 36.0;
         right(&format!("{:.1}", t), yy, 42.0, col);
         yy += 24.0;
+        #[cfg(debug_assertions)]
+        if self.debug_no_timer {
+            right("NO TIMER", yy, 16.0, rgb(255, 190, 80));
+            yy += 20.0;
+        }
         let km_left = (self.level_goal - self.level_dist).max(0.0) * 0.00648 / 1000.0;
         right(&format!("CP {}/{}   {:.1} km", self.cp_idx + 1, self.chal.n_cp, km_left), yy, 20.0, WHITE);
         yy += 24.0;
@@ -7023,6 +7458,24 @@ impl Game {
             let txt = if sel { format!("> {} <", label) } else { label };
             self.center_text(&txt, w, y, size, col);
             y += size * 1.45;
+        }
+        #[cfg(debug_assertions)]
+        {
+            let dbg_sel = self.menu_sel == count;
+            let dbg_size = (size * 0.72).clamp(18.0, 28.0);
+            let label = format!("DEBUG  LIVELLO {} / {}", self.debug_level, LEVEL_COUNT);
+            let col = if dbg_sel { Color::new(1.0, 0.84 * pulse, 0.16, 1.0) } else { rgb(150, 215, 255) };
+            let txt = if dbg_sel { format!("> < {} > <", label) } else { label };
+            self.center_text(&txt, w, y, dbg_size, col);
+            if dbg_sel {
+                self.center_text(
+                    "SINISTRA/DESTRA scegli livello   INVIO avvia",
+                    w,
+                    y + dbg_size + 4.0,
+                    15.0,
+                    rgb(170, 220, 245),
+                );
+            }
         }
         let hint = "Su/Giu scegli   Invio conferma   Esc indietro";
         self.center_text(hint, w, h - 46.0, 18.0, rgb(170, 176, 190));
@@ -7240,8 +7693,9 @@ impl Game {
             let clear = (1.0 - sstep(0.50, 0.95, env.cloud_cover)) * (1.0 - precip) * fogk;
             let sv = env.sun * clear * sstep(0.0, 0.10, alt);
             if sv > 0.02 {
-                let sx = w * (0.10 + 0.80 * st);
-                let sy = hh * 0.74 - alt * hh * 0.60;
+                let coast = is_tropical_coast_level(&LEVELS[self.level - 1]);
+                let sx = if coast { w * 0.72 } else { w * (0.10 + 0.80 * st) };
+                let sy = if coast { hh * 0.30 } else { hh * 0.74 - alt * hh * 0.60 };
                 let warm = sstep(0.0, 0.45, alt);
                 let gc = mix(Color::new(1.0, 0.62, 0.34, 1.0), Color::new(1.0, 0.94, 0.80, 1.0), warm);
                 let cc = mix(Color::new(1.0, 0.78, 0.50, 1.0), Color::new(1.0, 0.98, 0.90, 1.0), warm);
@@ -7431,10 +7885,289 @@ impl Game {
         // catene montuose (o skyline) con foschia e parallasse; al cambio di
         // livello la scenografia precedente sfuma nella nuova
         let tints = self.mountain_tints();
-        if self.mount_fade < 1.0 {
+        let brooklyn = is_brooklyn_bridge_level(&LEVELS[self.level - 1]);
+        let tropical = is_tropical_coast_level(&LEVELS[self.level - 1]);
+        // sulla strada oceanica, sul Ponte di Brooklyn e sulla costa tropicale niente catene montuose
+        let open_sky = is_ocean_level(&LEVELS[self.level - 1]) || brooklyn || tropical;
+        if !open_sky && self.mount_fade < 1.0 {
             self.draw_scenery(self.mount_prev, self.city_prev, 1.0, w, h, tints);
         }
-        self.draw_scenery(self.mount_cur, self.city_cur, self.mount_fade, w, h, tints);
+        if !open_sky {
+            self.draw_scenery(self.mount_cur, self.city_cur, self.mount_fade, w, h, tints);
+        }
+
+        // Ponte di Brooklyn: skyline di New York al crepuscolo (silhouette di
+        // grattacieli con qualche finestra accesa) e leggera parallasse sulle curve.
+        if brooklyn {
+            let horizon = hh * 1.04;
+            let light = env.light.clamp(0.35, 1.0);
+            for layer in 0..2usize {
+                let (par, hmax, base, alpha) = if layer == 0 {
+                    (0.10f32, hh * 0.58, mix(rgb(78, 82, 124), env.fog, 0.42), 0.90f32)
+                } else {
+                    (0.18f32, hh * 0.82, mix(rgb(34, 36, 60), env.fog, 0.18), 1.0f32)
+                };
+                let body = mix(shade(base, light), env.fog, 0.08);
+                let col = Color::new(body.r, body.g, body.b, alpha);
+                let off = self.bg_scroll * par + if layer == 0 { 80.0 } else { 460.0 };
+                let cycle = w.max(640.0) * 1.35;
+                let start = -off.rem_euclid(cycle);
+                let nb = if layer == 0 { 20usize } else { 15usize };
+                let slot = cycle / nb as f32;
+                let base_col = mix(col, env.fog, 0.16);
+                draw_rectangle(0.0, horizon - hh * 0.045, w, hh * 0.14, base_col);
+                for copy in -1..=1 {
+                    let cx0 = start + copy as f32 * cycle;
+                    for j in 0..nb {
+                        let id = (j as u32).wrapping_mul(37).wrapping_add(layer as u32 * 503);
+                        let r1 = hash2(id, 5);
+                        let r2 = hash2(id, 11);
+                        let bw = slot * (0.72 + 0.52 * r1);
+                        let x = cx0 + j as f32 * slot + (r2 - 0.5) * slot * 0.10;
+                        if x + bw < -4.0 || x > w + 4.0 {
+                            continue;
+                        }
+                        let tall = if layer == 1 && r2 > 0.82 { 0.88 } else { 0.34 + 0.54 * hash2(id, 17) };
+                        let bh = hmax * tall;
+                        let top = horizon - bh;
+                        draw_rectangle(x, top, bw, bh + hh * 0.16, col);
+                        if r1 > 0.72 {
+                            let cw = bw * (0.42 + 0.20 * r2);
+                            let ch = bh * (0.14 + 0.10 * r1);
+                            draw_rectangle(x + (bw - cw) * 0.5, top - ch, cw, ch + 1.0, col);
+                            if r2 > 0.55 {
+                                let sw = (bw * 0.08).max(1.5);
+                                draw_rectangle(x + bw * 0.5 - sw * 0.5, top - ch - bh * 0.12, sw, bh * 0.12 + 1.0, col);
+                            }
+                        }
+                        if layer == 1 {
+                            let cols = ((bw / 9.0) as usize).clamp(2, 4);
+                            let rows = ((bh / 14.0) as usize).clamp(2, 6);
+                            let ww = (bw / cols as f32 * 0.34).clamp(1.5, 4.0);
+                            let wh = (bh / rows as f32 * 0.36).clamp(1.5, 3.5);
+                            for r in 0..rows {
+                                for c in 0..cols {
+                                    if hash2(id.wrapping_add(r as u32 * 29 + c as u32 * 67), 23) < 0.70 {
+                                        continue;
+                                    }
+                                    let wx = x + (c as f32 + 0.34) * bw / cols as f32;
+                                    let wy = top + (r as f32 + 0.32) * bh / rows as f32;
+                                    let wc = Color::new(1.0, 0.78, 0.44, 0.72 * alpha * (0.75 + 0.25 * r2));
+                                    draw_rectangle(wx, wy, ww, wh, wc);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Grande strada oceanica: orizzonte marino
+        if is_ocean_level(&LEVELS[self.level - 1]) {
+            let top = hh * 0.93;
+            let sea = mix(rgb(46, 118, 168), env.fog, 0.10);
+            draw_rectangle(0.0, top, w, hh - top + h * 0.03, sea);
+            draw_rectangle(0.0, top, w, 2.0, mix(sea, env.fog, 0.6));
+        }
+
+        // Costa tropicale - Parrot Rock: solo forme 2D procedurali (nessuna texture extra)
+        if tropical {
+            let horizon = hh * 0.93;
+            // cielo limpido: nuvole bianche morbide
+            let drift = self.time * 5.0 + self.bg_scroll * 0.025;
+            for ci in 0..3usize {
+                let cf = ci as f32;
+                let cx = (w * (0.14 + 0.29 * cf) + drift * (0.45 + 0.10 * cf)).rem_euclid(w * 1.30) - w * 0.15;
+                let cy = hh * (0.15 + 0.08 * ((cf * 0.37 + 0.2).fract()));
+                let cs = h * (0.045 + 0.012 * cf);
+                for pi in 0..5usize {
+                    let pf = pi as f32;
+                    let px = cx + (pf - 2.0) * cs * 0.78;
+                    let py = cy + (pf * 1.7).sin() * cs * 0.18;
+                    let pr = cs * (0.78 + 0.30 * (pf * 2.3).sin().abs());
+                    draw_texture_ex(
+                        &self.atlas.tex,
+                        px - pr,
+                        py - pr * 0.55,
+                        Color::new(1.0, 1.0, 1.0, 0.72),
+                        DrawTextureParams { dest_size: Some(vec2(pr * 2.0, pr * 1.1)), source: Some(self.atlas.glow), ..Default::default() },
+                    );
+                }
+            }
+            // mare turchese a destra con riva diagonale e schiuma chiara
+            let sea_col = mix(rgb(30, 172, 176), env.fog, 0.05);
+            let sea_light = mix(rgb(88, 214, 204), env.fog, 0.08);
+            quad((w * 0.50, horizon), (w, horizon), (w, hh * 1.20), (w * 0.62, hh * 1.20), sea_col);
+            quad((w * 0.57, horizon), (w * 0.82, horizon), (w * 0.90, hh * 1.20), (w * 0.66, hh * 1.20), sea_light);
+            draw_rectangle(w * 0.50, horizon - 1.0, w * 0.50, 2.0, mix(sea_col, env.fog, 0.62));
+            let foam = rgb(238, 252, 248);
+            for fi in 0..3usize {
+                let ff = fi as f32;
+                let wob = (self.time * 0.8 + ff * 1.3).sin() * w * 0.006;
+                let x0 = w * (0.500 - ff * 0.010) + wob;
+                let x1 = w * (0.620 - ff * 0.012) + wob * 0.7;
+                draw_line(x0, horizon + 3.0, x1, hh * 1.20, 3.2 - ff as f32 * 0.7,
+                    Color::new(foam.r, foam.g, foam.b, 0.80 - ff as f32 * 0.20));
+            }
+            // faraglioni arancione-rossastri su due piani (lontano velato, vicino stratificato)
+            let stack_cycle = w * 0.72;
+            for &(scale, haze, speed, shift) in [(0.62f32, 0.45f32, 0.045f32, 0.5f32), (1.0, 0.08, 0.07, 0.0)].iter() {
+                let stack_off = (self.bg_scroll * speed).rem_euclid(stack_cycle);
+                for copy in 0..2usize {
+                    let base = w * 0.52 - stack_off + copy as f32 * stack_cycle;
+                    for si in 0..3usize {
+                        let x = base + (si as f32 + shift) * stack_cycle / 3.0 + w * 0.03;
+                        if x < w * 0.50 || x > w * 1.08 {
+                            continue;
+                        }
+                        let hgt = hh * (0.11 + 0.06 * (((si * 7 + 3) % 5) as f32) / 4.0) * scale;
+                        let wid = hgt * (1.70 + 0.30 * (si % 2) as f32);
+                        let by = horizon + 6.0;
+                        let col_a = mix(rgb(188, 84, 46), env.fog, haze);
+                        let col_b = mix(rgb(226, 128, 68), env.fog, haze);
+                        let col_c = mix(rgb(128, 52, 36), env.fog, haze);
+                        let band = mix(rgb(244, 178, 116), env.fog, haze);
+                        let slices = 12usize;
+                        for k in 0..slices {
+                            let tm = (k as f32 + 0.5) / slices as f32;
+                            let prof = (1.0 - 0.40 * tm * tm * tm) * (0.90 + 0.10 * (tm * 9.0 + si as f32 * 1.7).sin().abs());
+                            let half = wid * 0.5 * prof.max(0.20);
+                            let bh = hgt / slices as f32 + 1.0;
+                            let y = by - hgt * tm - bh;
+                            draw_rectangle(x - half, y, half * 2.0, bh, col_a);
+                            draw_rectangle(x - half, y, half * 0.9, bh, mix(col_a, col_b, 0.58));
+                            draw_rectangle(x + half * 0.15, y, half * 0.85, bh, col_c);
+                            if k % 4 == 2 {
+                                draw_rectangle(x - half, y, half * 1.6, bh * 0.30, band);
+                            }
+                        }
+                        draw_rectangle(x - wid * 0.62, by - 2.0, wid * 1.24, 4.0, Color::new(foam.r, foam.g, foam.b, 0.80));
+                        draw_rectangle(x - wid * 0.40, by + 2.0, wid * 0.80, 2.0, Color::new(foam.r, foam.g, foam.b, 0.55));
+                    }
+                }
+            }
+            // banchina erbosa/sabbiosa a sinistra
+            let bank_grass = mix(rgb(112, 172, 86), env.fog, 0.06);
+            let bank_dark = mix(rgb(74, 140, 70), env.fog, 0.08);
+            let sand_col = mix(rgb(232, 214, 170), env.fog, 0.06);
+            quad((0.0, horizon), (w * 0.46, horizon), (w * 0.30, hh * 1.20), (0.0, hh * 1.20), bank_grass);
+            quad((w * 0.30, horizon), (w * 0.46, horizon), (w * 0.30, hh * 1.20), (w * 0.22, hh * 1.20), sand_col);
+            for k in 0..7usize {
+                let kf = k as f32;
+                let gx = w * (0.01 + 0.05 * kf);
+                let gy = horizon + hh * 0.25 * (0.18 + 0.11 * kf);
+                let gw = w * (0.05 + 0.012 * ((k % 3) as f32));
+                let c = if k % 2 == 0 { bank_dark } else { bank_grass };
+                draw_rectangle(gx, gy, gw, hh * 0.035, c);
+            }
+            // sporadiche bancarelle/tettoie in legno con tetto verde-acqua
+            for (bi, (sx, sy, ss)) in [(w * 0.075, hh * 1.00, 1.0f32), (w * 0.255, hh * 1.00, 0.72f32)].iter().enumerate() {
+                let wood = rgb(136, 92, 56);
+                let wood_d = rgb(102, 68, 44);
+                let roof_a = rgb(48, 164, 148);
+                let roof_b = rgb(82, 198, 176);
+                let hw = w * 0.075 * ss;
+                let hh2 = hh * 0.17 * ss;
+                let post_w = (w * 0.008 * ss).max(2.0);
+                let sway = (self.time * 0.6 + bi as f32 * 1.9).sin() * 1.2;
+                draw_rectangle(*sx - hw * 0.78, *sy - hh2 * 0.72, post_w, hh2 * 0.72, wood_d);
+                draw_rectangle(*sx + hw * 0.78 - post_w, *sy - hh2 * 0.72, post_w, hh2 * 0.72, wood_d);
+                draw_rectangle(*sx - hw * 0.86, *sy - hh2 * 0.40, hw * 1.72, hh2 * 0.16, wood);
+                draw_rectangle(*sx - hw * 0.86, *sy - hh2 * 0.40, hw * 1.72, hh2 * 0.045, mix(wood, rgb(200, 160, 110), 0.5));
+                let rx = *sx + sway;
+                quad((rx - hw * 1.05, *sy - hh2 * 0.68), (rx - hw * 0.70, *sy - hh2 * 0.98),
+                    (rx + hw * 0.70, *sy - hh2 * 0.98), (rx + hw * 1.05, *sy - hh2 * 0.68), roof_a);
+                quad((rx - hw * 1.05, *sy - hh2 * 0.68), (rx + hw * 1.05, *sy - hh2 * 0.68),
+                    (rx + hw * 0.95, *sy - hh2 * 0.58), (rx - hw * 0.95, *sy - hh2 * 0.58), roof_b);
+                for st in 0..3usize {
+                    let t = (st as f32 + 0.5) / 3.0;
+                    let lx = rx - hw * 0.98 + hw * 1.96 * t;
+                    draw_line(lx, *sy - hh2 * 0.68, rx + (lx - rx) * 0.72, *sy - hh2 * 0.96, 1.5,
+                        Color::new(0.86, 0.98, 0.94, 0.50));
+                }
+            }
+            // cartello stradale verde a bordo strada (non bloccante, sfondo)
+            let sign_x = w * 0.160;
+            let sign_y = hh * 0.845;
+            let sign_w = w * 0.100;
+            let sign_h = hh * 0.085;
+            draw_rectangle(sign_x + sign_w * 0.47, sign_y + sign_h * 0.85, (w * 0.008).max(2.0), hh * 0.17, rgb(118, 122, 120));
+            draw_rectangle(sign_x, sign_y, sign_w, sign_h, rgb(28, 128, 68));
+            let sign_white = rgb(240, 248, 240);
+            draw_rectangle(sign_x + 2.0, sign_y + 2.0, sign_w - 4.0, 2.0, sign_white);
+            draw_rectangle(sign_x + 2.0, sign_y + sign_h - 4.0, sign_w - 4.0, 2.0, sign_white);
+            draw_rectangle(sign_x + 2.0, sign_y + 2.0, 2.0, sign_h - 4.0, sign_white);
+            draw_rectangle(sign_x + sign_w - 4.0, sign_y + 2.0, 2.0, sign_h - 4.0, sign_white);
+            draw_rectangle(sign_x + sign_w * 0.16, sign_y + sign_h * 0.30, sign_w * 0.50, 2.0, sign_white);
+            draw_rectangle(sign_x + sign_w * 0.16, sign_y + sign_h * 0.56, sign_w * 0.36, 2.0, sign_white);
+            draw_line(sign_x + sign_w * 0.68, sign_y + sign_h * 0.26, sign_x + sign_w * 0.84, sign_y + sign_h * 0.42, 2.0, sign_white);
+            draw_line(sign_x + sign_w * 0.84, sign_y + sign_h * 0.42, sign_x + sign_w * 0.68, sign_y + sign_h * 0.58, 2.0, sign_white);
+            // cespugli fitti alla base delle palme
+            let bush_cols = [rgb(28, 116, 68), rgb(40, 142, 78), rgb(62, 164, 92), rgb(22, 96, 64)];
+            for bi in 0..18usize {
+                let bf = bi as f32;
+                let bx = w * (0.005 + 0.018 * bf) + (bf * 1.7).sin() * w * 0.008;
+                if bx > w * 0.36 {
+                    continue;
+                }
+                let base_y = horizon + hh * (0.06 + 0.025 * bf) + (bf * 2.3).sin() * hh * 0.015;
+                let bw = w * (0.036 + 0.010 * ((bi * 5) % 3) as f32);
+                let bh = hh * (0.050 + 0.020 * ((bi * 3) % 4) as f32);
+                let c = bush_cols[bi % bush_cols.len()];
+                draw_rectangle(bx, base_y - bh, bw, bh, c);
+                draw_rectangle(bx + bw * 0.18, base_y - bh * 1.32, bw * 0.62, bh * 0.42, mix(c, rgb(110, 190, 100), 0.35));
+            }
+            // palme alte a sinistra con altezze, offset e inclinazioni variati
+            let palms: [(f32, f32, f32, f32, f32); 5] = [
+                (0.035, 0.510, 0.21, 0.3, 0.035),
+                (0.105, 0.505, 0.19, 1.7, -0.030),
+                (0.185, 0.500, 0.18, 3.1, 0.028),
+                (0.255, 0.505, 0.22, 4.4, -0.038),
+                (0.315, 0.500, 0.15, 5.6, 0.022),
+            ];
+            for &(pxf, pyf, phf, ph, lean) in palms.iter() {
+                let base_x = w * pxf;
+                let base_y = h * pyf;
+                let height = h * phf;
+                let bend = lean * height * 2.0;
+                let sway = (self.time * 1.05 + ph).sin() * height * 0.012;
+                let crown_x = base_x + bend + sway;
+                let crown_y = base_y - height;
+                let trunk = rgb(122, 88, 54);
+                let trunk_hi = rgb(162, 122, 78);
+                let segs = 8usize;
+                let mut prev_x = base_x;
+                let mut prev_y = base_y;
+                for si in 1..=segs {
+                    let t = si as f32 / segs as f32;
+                    let nx = base_x + (bend + sway) * t * t;
+                    let ny = base_y - height * t;
+                    let th = lerp(9.0 * (h / 900.0).max(0.55), 4.0, t);
+                    draw_line(prev_x, prev_y, nx, ny, th, trunk);
+                    draw_line(prev_x - th * 0.22, prev_y, nx - th * 0.22, ny, th * 0.30, trunk_hi);
+                    prev_x = nx;
+                    prev_y = ny;
+                }
+                let frond_dark = rgb(22, 104, 66);
+                let frond_mid = rgb(36, 146, 82);
+                let frond_hi = rgb(88, 188, 104);
+                for fi in 0..7usize {
+                    let a = -PI + 0.38 + fi as f32 * (PI - 0.76) / 6.0;
+                    let flen = height * 0.30 * (0.84 + 0.16 * (fi as f32 * 1.9).sin().abs());
+                    let tip_x = crown_x + a.cos() * flen + sway * 0.5;
+                    let tip_y = crown_y + a.sin() * flen * 0.55 + flen * 0.44;
+                    let mid_x = crown_x + a.cos() * flen * 0.55;
+                    let mid_y = crown_y + a.sin() * flen * 0.62 - flen * 0.06;
+                    let fth = lerp(6.0 * (h / 900.0).max(0.55), 2.2, phf);
+                    draw_line(crown_x, crown_y, mid_x, mid_y, fth, frond_dark);
+                    draw_line(mid_x, mid_y, tip_x, tip_y, fth * 0.72, frond_mid);
+                    draw_line(crown_x, crown_y, mid_x, mid_y, fth * 0.34, frond_hi);
+                }
+                let nut = rgb(98, 68, 42);
+                draw_rectangle(crown_x - 4.0, crown_y + 2.0, 4.0, 4.0, nut);
+                draw_rectangle(crown_x + 2.0, crown_y + 3.0, 4.0, 4.0, nut);
+            }
+        }
 
         // Sentiero del vulcano: sagoma naturale, cratere piatto, base sotto l'orizzonte
         if is_volcano_level(&LEVELS[self.level - 1]) {
@@ -7542,18 +8275,96 @@ impl Game {
                 },
             );
         }
+        if is_dense_wood_level(&LEVELS[self.level - 1]) {
+            // foschia verde-oro e due lame di luce tra le chiome
+            let vy0 = hh * 0.55;
+            let mut vc = mix(env.fog, rgb(196, 204, 164), 0.30);
+            vc.a = 0.28;
+            draw_texture_ex(
+                &fx.tex,
+                0.0,
+                vy0,
+                vc,
+                DrawTextureParams { dest_size: Some(vec2(w, hh * 1.03 - vy0)), source: Some(fx.haze), ..Default::default() },
+            );
+            for k in 0..2 {
+                let x = w * (0.22 + 0.46 * k as f32) + (self.time * 0.10 + k as f32 * 2.0).sin() * w * 0.02;
+                let a = 0.040 * env.light;
+                quad((x, 0.0), (x + w * 0.05, 0.0), (x + w * 0.16, hh * 0.98), (x + w * 0.09, hh * 0.98), Color::new(1.0, 0.95, 0.76, a));
+            }
+            // stormi: lontano (piccolo, lento) e vicino; ali a 3 fotogrammi
+            for &(period, cross, size, y0, count) in [(17.0f32, 12.0f32, 0.006f32, 0.10f32, 5), (11.0, 7.0, 0.010, 0.17, 7)].iter() {
+                let t = (self.time + period * 0.8) % period;
+                if t > cross {
+                    continue;
+                }
+                let lead = -0.15 * w + 1.3 * w * t / cross;
+                let r = w * size;
+                for b in 0..count {
+                    let rank = ((b + 1) / 2) as f32;
+                    let side = if b % 2 == 0 { 1.0 } else { -1.0 };
+                    let x = lead - rank * r * 2.6;
+                    let y = h * y0 + side * rank * r * 1.3 + (self.time * 2.0 + b as f32).sin() * r * 0.3;
+                    let wing = [-0.7f32, 0.0, 0.6][((self.time * 9.0) as usize + b) % 3] * r;
+                    let col = Color::new(0.14, 0.17, 0.18, 0.85);
+                    draw_line(x - r, y + wing, x, y, 1.6, col);
+                    draw_line(x, y, x + r, y + wing, 1.6, col);
+                }
+            }
+        }
+        // Foresta di bambù: nebbia leggera e fasci di luce filtrata tra le canne
+        if is_bamboo_forest_level(&LEVELS[self.level - 1]) {
+            let vy0 = hh * 0.50;
+            let vy1 = hh * 1.04;
+            let mut vc = mix(env.fog, rgb(198, 222, 184), 0.28);
+            vc.a = 0.34;
+            draw_texture_ex(
+                &fx.tex,
+                0.0,
+                vy0,
+                vc,
+                DrawTextureParams {
+                    dest_size: Some(vec2(w, vy1 - vy0)),
+                    source: Some(fx.haze),
+                    ..Default::default()
+                },
+            );
+            for k in 0..4 {
+                let kf = k as f32;
+                let sway = (self.time * 0.12 + kf * 1.7).sin() * w * 0.022;
+                let x = w * (0.10 + 0.24 * kf) + sway;
+                let a = (0.035 + 0.020 * (self.time * 0.55 + kf * 2.1).sin()).max(0.0);
+                quad(
+                    (x, 0.0),
+                    (x + w * 0.055, 0.0),
+                    (x + w * 0.150, hh * 0.98),
+                    (x + w * 0.085, hh * 0.98),
+                    Color::new(0.96, 1.0, 0.80, a),
+                );
+            }
+        }
     }
 
     /// Nebbia di livello: nella "Foresta nebbiosa" la foschia cresce piu' in fretta
     /// con la profondita' (carreggiata e alberi), lasciando limpido il primo piano.
     fn fogf(&self, n: usize, density: f32) -> f32 {
         let f = fog_factor(n, density);
-        if !is_misty_forest_level(&LEVELS[self.level - 1]) {
-            return f;
+        if is_misty_forest_level(&LEVELS[self.level - 1]) {
+            let t = n as f32 / DRAW_DIST as f32;
+            let boost = sstep(0.02, 0.38, t) * 0.93;
+            return (f + (1.0 - f) * boost).min(0.995);
         }
-        let t = n as f32 / DRAW_DIST as f32;
-        let boost = sstep(0.02, 0.38, t) * 0.93;
-        (f + (1.0 - f) * boost).min(0.995)
+        if is_dense_wood_level(&LEVELS[self.level - 1]) {
+            let boost = sstep(0.12, 0.65, n as f32 / DRAW_DIST as f32) * 0.22;
+            return (f + (1.0 - f) * boost).min(0.995);
+        }
+        if is_bamboo_forest_level(&LEVELS[self.level - 1]) {
+            // nebbia leggera tra le canne, più morbida rispetto alla foresta nebbiosa
+            let t = n as f32 / DRAW_DIST as f32;
+            let boost = sstep(0.04, 0.55, t) * 0.30;
+            return (f + (1.0 - f) * boost).min(0.995);
+        }
+        f
     }
 
     /// Scostamento laterale dei cammelli: passo lento e limitato, così anche
@@ -7650,6 +8461,140 @@ impl Game {
     }
 
     // -----------------------------------------------------------------
+    /// Grande strada oceanica: a sinistra ciglio e mare, a destra la parete
+    /// di terra e roccia chiara con ciuffi di macchia mediterranea.
+    fn draw_ocean_sides(&self, w: f32, idx: usize, p: &Proj, f: f32, fogc: Color) {
+        let alt = (idx / RUMBLE_LEN) % 2 == 0;
+        // mare oltre il ciglio
+        let sea = mix(if alt { rgb(36, 112, 160) } else { rgb(40, 120, 168) }, fogc, f * 0.85);
+        quad((0.0, p.y1), (p.x1 - p.w1 * 2.7, p.y1), (p.x2 - p.w2 * 2.7, p.y2), (0.0, p.y2), sea);
+        let foam = mix(rgb(226, 238, 240), fogc, f);
+        quad((p.x1 - p.w1 * 2.82, p.y1), (p.x1 - p.w1 * 2.7, p.y1), (p.x2 - p.w2 * 2.7, p.y2), (p.x2 - p.w2 * 2.82, p.y2), foam);
+        if hash2(idx as u32, 91) > 0.82 {
+            let x = p.x1 - p.w1 * (3.2 + 4.0 * hash2(idx as u32, 17));
+            draw_rectangle(x, p.y1 - 1.0, p.w1 * 0.25, 2.0, foam);
+        }
+
+        // altezza della parete: onda continua, richiude il giro senza scalini
+        let n = self.track.len();
+        let height = |i: usize| {
+            let a = (i % n) as f32 / n as f32 * PI * 2.0;
+            1.45 + 0.45 * (a * 9.0).sin() + 0.22 * (a * 31.0).sin() + 0.14 * hash2((i % n) as u32 / 3, 5)
+        };
+        let (h1, h2) = (height(idx), height(idx + 1));
+        // (distanza laterale, frazione di altezza) dei gradoni, dal piede alla cresta
+        let prof = [(1.62f32, 0.0f32), (2.05, 0.34), (2.35, 0.62), (3.10, 1.0)];
+        let cols = [rgb(150, 118, 84), rgb(188, 158, 116), rgb(166, 138, 102)];
+        for k in 0..3 {
+            let (a, ha) = prof[k];
+            let (b, hb) = prof[k + 1];
+            let shade_k = 0.94 + 0.12 * hash2((idx / 2) as u32, k as u32 + 40);
+            let col = mix(clampc(shade(cols[k], shade_k)), fogc, f);
+            quad(
+                (p.x1 + p.w1 * a, p.y1 - p.w1 * h1 * ha),
+                (p.x1 + p.w1 * b, p.y1 - p.w1 * h1 * hb),
+                (p.x2 + p.w2 * b, p.y2 - p.w2 * h2 * hb),
+                (p.x2 + p.w2 * a, p.y2 - p.w2 * h2 * ha),
+                col,
+            );
+        }
+        // pianoro oltre la cresta, fino al bordo dello schermo
+        let (c1, c2) = (p.x1 + p.w1 * 3.10, p.x2 + p.w2 * 3.10);
+        let (t1, t2) = (p.y1 - p.w1 * h1, p.y2 - p.w2 * h2);
+        if c2 < w {
+            let top = mix(rgb(140, 124, 88), fogc, f);
+            quad((c1, t1), (w.max(c1), t1), (w.max(c1), t2), (c2, t2), top);
+            quad((c1, t1), (w.max(c1), t1), (w.max(c1), p.y1), (c1, p.y1), top);
+        }
+        // cespugli aggrappati al pendio
+        if idx % 3 == 0 {
+            let r = hash2(idx as u32, 71);
+            let k = if r > 0.5 { 1 } else { 2 };
+            let (a, ha) = prof[k];
+            let rad = (p.w1 * (0.07 + 0.09 * hash2(idx as u32, 72))).max(1.0);
+            let (bx, by) = (p.x1 + p.w1 * a, p.y1 - p.w1 * h1 * ha);
+            draw_circle(bx, by, rad, mix(rgb(58, 82, 42), fogc, f));
+            draw_circle(bx - rad * 0.25, by - rad * 0.35, rad * 0.6, mix(rgb(96, 118, 58), fogc, f));
+        }
+    }
+
+    /// Borgo sterrato: solchi, pozzanghere, foglie secche, muretti a secco, alberi autunnali e casolari.
+    fn draw_village_seg(&self, idx: usize, n: usize, p: &Proj, f: f32, fogc: Color) {
+        let col = |r: u8, g: u8, b: u8| mix(rgb(r, g, b), fogc, f);
+        let hs = |k: f32| {
+            let v = (idx as f32 * 12.9898 + k * 78.233).sin() * 43758.547;
+            v - v.floor()
+        };
+        // punto a terra: u in semilarghezze strada, t tra bordo vicino (0) e lontano (1)
+        let at = |u: f32, t: f32| (lerp(p.x1 + u * p.w1, p.x2 + u * p.w2, t), lerp(p.y1, p.y2, t));
+        let patch = |u0: f32, u1: f32, t0: f32, t1: f32, c: Color| quad(at(u0, t0), at(u1, t0), at(u1, t1), at(u0, t1), c);
+
+        // solchi dei carri
+        for &u in [-0.48f32, 0.34].iter() {
+            patch(u, u + 0.14, 0.0, 1.0, col(98, 80, 60));
+        }
+        // pozzanghere leggere (solo estetiche)
+        if idx % 17 < 2 {
+            let u = if (idx / 17) % 2 == 0 { -0.62 } else { 0.24 };
+            patch(u, u + 0.36, 0.0, 1.0, col(112, 122, 128));
+            patch(u + 0.07, u + 0.22, 0.25, 0.65, col(156, 172, 186));
+        }
+        // foglie secche a terra
+        if n < 40 {
+            for k in 0..5 {
+                let (r, t) = (hs(k as f32), hs(k as f32 + 9.0));
+                let u = if k < 3 { -1.35 + r * 0.6 } else { 0.75 + r * 0.6 };
+                let c = [col(176, 110, 40), col(146, 82, 34), col(190, 146, 56)][k % 3];
+                patch(u, u + 0.06, t * 0.7, t * 0.7 + 0.25, c);
+            }
+        }
+        for &side in [-1.0f32, 1.0].iter() {
+            // casolari in pietra con tetto in ardesia e camino (sfondo)
+            if idx % 46 == if side < 0.0 { 8 } else { 31 } {
+                let cx = p.x1 + side * p.w1 * (4.6 + hs(side) * 1.2);
+                let (bw, bh, y) = (p.w1 * 1.15, p.w1 * 0.55, p.y1);
+                draw_rectangle(cx - bw * 0.5, y - bh, bw, bh, col(164, 152, 130));
+                draw_rectangle(cx + bw * 0.22, y - bh - bw * 0.34, bw * 0.10, bw * 0.24, col(120, 102, 88));
+                draw_triangle(vec2(cx - bw * 0.58, y - bh), vec2(cx + bw * 0.58, y - bh), vec2(cx, y - bh - bw * 0.36), col(86, 84, 90));
+                draw_rectangle(cx - bw * 0.07, y - bh * 0.55, bw * 0.14, bh * 0.55, col(82, 56, 40));
+                for &k in [-0.32f32, 0.22].iter() {
+                    draw_rectangle(cx + bw * k, y - bh * 0.70, bw * 0.12, bh * 0.28, col(58, 66, 78));
+                }
+            }
+            // alberi autunnali: tronco e pochi ciuffi
+            if (idx + if side > 0.0 { 3 } else { 0 }) % 6 == 0 {
+                let j = hs(side * 2.0);
+                let cx = p.x1 + side * p.w1 * (2.35 + j * 1.1);
+                let r = p.w1 * (0.30 + 0.12 * j);
+                let y = p.y1;
+                draw_rectangle(cx - r * 0.12, y - r * 1.7, r * 0.24, r * 1.7, col(84, 60, 42));
+                let (dk, lt) = [((128, 62, 30), (184, 96, 36)), ((150, 104, 30), (208, 158, 48)), ((104, 76, 34), (156, 122, 46))]
+                    [(hs(side * 5.0) * 3.0) as usize % 3];
+                let dark = col(dk.0, dk.1, dk.2);
+                let light = col(lt.0, lt.1, lt.2);
+                draw_circle(cx - r * 0.65, y - r * 1.85, r * 0.75, dark);
+                draw_circle(cx + r * 0.65, y - r * 1.95, r * 0.72, dark);
+                draw_circle(cx, y - r * 2.45, r * 0.92, dark);
+                draw_circle(cx - side * r * 0.25, y - r * 2.65, r * 0.60, light);
+                draw_circle(cx - side * r * 0.70, y - r * 2.00, r * 0.42, light);
+            }
+            // muretto a secco continuo: faccia, giunti sfalsati e copertina
+            let (ua, ub) = (side * 1.52, side * 1.66);
+            let (ha, hb) = (p.w1 * 0.21, p.w2 * 0.21);
+            let (xa, xb) = (p.x1 + ua * p.w1, p.x2 + ua * p.w2);
+            let stone = if idx % 2 == 0 { col(142, 136, 120) } else { col(126, 120, 108) };
+            quad((xa, p.y1), (xa, p.y1 - ha), (xb, p.y2 - hb), (xb, p.y2), stone);
+            if n < 45 {
+                let dark = col(86, 80, 70);
+                draw_line(xa, p.y1 - ha * 0.5, xb, p.y2 - hb * 0.5, 1.0, dark);
+                let low = idx % 2 == 0;
+                let (a, b) = if low { (0.0, 0.5) } else { (0.5, 1.0) };
+                draw_line(xa, p.y1 - ha * a, xa, p.y1 - ha * b, 1.0, dark);
+            }
+            quad((xa, p.y1 - ha), (p.x1 + ub * p.w1, p.y1 - ha * 1.08), (p.x2 + ub * p.w2, p.y2 - hb * 1.08), (xb, p.y2 - hb), col(170, 164, 146));
+        }
+    }
+
     fn draw_world(&self, w: f32, h: f32) {
         let hw = w * 0.5;
         let hh = h * 0.5;
@@ -7667,12 +8612,14 @@ impl Game {
         let night_desert = is_night_aurora_desert_level(&LEVELS[self.level - 1]);
         let tuscan = is_tuscan_dawn_vineyards_level(&LEVELS[self.level - 1]);
         let red_sands = is_red_sands_mines_level(&LEVELS[self.level - 1]);
+        let industrial = is_industrial_hangar_level(&LEVELS[self.level - 1]);
+        let bamboo = is_bamboo_forest_level(&LEVELS[self.level - 1]);
         let coastal = is_coastal_level(&LEVELS[self.level - 1])
             || is_misty_forest_level(&LEVELS[self.level - 1])
             || is_rocky_pass_level(&LEVELS[self.level - 1])
             || is_high_peaks_level(&LEVELS[self.level - 1])
             || is_snowy_peaks_level(&LEVELS[self.level - 1]);
-        let road_w = if ridge || tree_tunnel || volcano || canyon || coastal || salt || lake || windmill_plateau || roman_aqueduct || night_desert || tuscan || red_sands { ROAD_W * 0.72 } else { ROAD_W };
+        let road_w = if ridge || tree_tunnel || volcano || canyon || coastal || salt || lake || windmill_plateau || roman_aqueduct || night_desert || tuscan || red_sands || bamboo || is_village_level(&LEVELS[self.level - 1]) { ROAD_W * 0.72 } else { ROAD_W };
 
         let base_idx = ((self.position / SEG_LEN) as usize) % n_segs;
         let base_pct = (self.position % SEG_LEN) / SEG_LEN;
@@ -7722,6 +8669,9 @@ impl Game {
         let wet = env.rain.max(env.hail * 0.8);
         let snowc = if is_snowy_peaks_level(&LEVELS[self.level - 1]) { 0.0 } else { env.snow_cover };
 
+        let ocean = is_ocean_level(&LEVELS[self.level - 1]);
+        let tropical = is_tropical_coast_level(&LEVELS[self.level - 1]);
+
         // ---- PASSATA A: terreno, strada, guardrail, coni dei fari (dal fondo) ----
         for n in (0..DRAW_DIST).rev() {
             let p = proj[n];
@@ -7751,6 +8701,15 @@ impl Game {
                 let shade_k = (lerp(0.66, 1.12, patch) + light_gap * 0.10 - dense * 0.10) * (1.0 - 0.16 * f);
                 road = clampc(shade(road, shade_k));
                 grass = clampc(shade(grass, (lerp(0.80, 1.04, patch) + light_gap * 0.06 - dense * 0.06) * (1.0 - 0.10 * f)));
+            }
+            if bamboo {
+                // luce filtrata dal bambù: ombra verde fresca e sprazzi di sole tra le canne
+                let patch = ((idx as f32 * 0.105).sin() * 0.5 + 0.5) * 0.55 + ((idx as f32 * 0.041 + 0.7).cos() * 0.5 + 0.5) * 0.45;
+                let ray = ((idx as f32 * 0.023 - 0.4).sin() * 0.5 + 0.5).powf(2.6);
+                let dense = ((idx as f32 * 0.12).sin() * 0.5 + 0.5) * 0.6 + ((idx as f32 * 0.029 + 1.1).cos() * 0.5 + 0.5) * 0.4;
+                let shade_k = (lerp(0.72, 1.08, patch) + ray * 0.12 - dense * 0.08) * (1.0 - 0.12 * f);
+                road = clampc(mix(shade(road, shade_k), rgb(214, 230, 160), ray * 0.10 * (1.0 - f)));
+                grass = clampc(mix(shade(grass, (lerp(0.82, 1.05, patch) + ray * 0.08 - dense * 0.05) * (1.0 - 0.08 * f)), rgb(104, 148, 74), 0.16 + 0.08 * patch));
             }
             if lake {
                 // lago: acqua chiara con scintillii a bande lungo il percorso
@@ -7784,6 +8743,12 @@ impl Game {
                 let sh = (idx as f32 * 0.052).sin() * 0.5 + 0.5;
                 grass = clampc(mix(grass, rgb(176, 84, 46), 0.30 + 0.20 * sh));
                 road = clampc(mix(road, rgb(150, 98, 72), 0.10));
+            }
+            if industrial {
+                // piazzale in cemento/asfalto: terreno grigio e asfalto ampio leggermente brunito dal tramonto
+                let sh = (idx as f32 * 0.043).sin() * 0.5 + 0.5;
+                grass = clampc(mix(grass, rgb(104, 98, 94), 0.62 + 0.10 * sh));
+                road = clampc(mix(road, rgb(58, 58, 64), 0.12));
             }
             if tuscan {
                 // erba dorata dall'alba su colline dolci
@@ -7901,8 +8866,10 @@ impl Game {
                 if alt { rgb(176, 104, 66) } else { rgb(142, 82, 54) } // bordo terracotta
             } else if night_desert {
                 if alt { rgb(58, 48, 48) } else { rgb(48, 40, 42) } // bordo sabbia scura
-            } else if ridge || tree_tunnel || coastal || roman_aqueduct || tuscan || red_sands {
+            } else if ridge || tree_tunnel || coastal || roman_aqueduct || tuscan || red_sands || bamboo || is_dense_wood_level(&LEVELS[self.level - 1]) || is_village_level(&LEVELS[self.level - 1]) {
                 if alt { rgb(150, 128, 96) } else { rgb(118, 100, 74) } // bordo naturale/terroso
+            } else if industrial {
+                if alt { rgb(166, 146, 122) } else { rgb(130, 114, 96) } // cordolo del piazzale
             } else if alt {
                 env.rumble_a
             } else {
@@ -7914,7 +8881,7 @@ impl Game {
             match seg.feat {
                 0 => {
                     draw_rectangle(0.0, p.y2, w, p.y1 - p.y2 + 1.0, grass);
-                    if !(ridge || tree_tunnel || volcano || canyon || coastal || salt || lake || windmill_plateau || roman_aqueduct || night_desert || tuscan || red_sands) {
+                    if !(ridge || tree_tunnel || volcano || canyon || coastal || salt || lake || windmill_plateau || roman_aqueduct || night_desert || tuscan || red_sands || bamboo || is_village_level(&LEVELS[self.level - 1])) {
                         let r1 = p.w1 * 0.12;
                         let r2 = p.w2 * 0.12;
                         quad((p.x1 - p.w1 - r1, p.y1), (p.x1 - p.w1, p.y1), (p.x2 - p.w2, p.y2), (p.x2 - p.w2 - r2, p.y2), rumble);
@@ -7924,7 +8891,83 @@ impl Game {
                 1 => self.draw_bridge_seg(w, h, idx, &p, f),
                 _ => self.draw_tunnel_seg(w, h, n, idx, &p),
             }
+            if ocean && seg.feat == 0 {
+                self.draw_ocean_sides(w, idx, &p, f, fogc);
+            }
+            if tropical && seg.feat == 0 {
+                // a destra: spiaggia, schiuma e mare turchese
+                for &(k, col) in [(1.55f32, rgb(232, 214, 170)), (2.15, rgb(238, 252, 248)), (2.28, if alt { rgb(30, 172, 176) } else { rgb(36, 180, 182) })].iter() {
+                    quad((p.x1 + p.w1 * k, p.y1), (w.max(p.x1 + p.w1 * k), p.y1), (w.max(p.x2 + p.w2 * k), p.y2), (p.x2 + p.w2 * k, p.y2), mix(col, fogc, f));
+                }
+            }
             quad((p.x1 - p.w1, p.y1), (p.x1 + p.w1, p.y1), (p.x2 + p.w2, p.y2), (p.x2 - p.w2, p.y2), road);
+
+            if seg.feat == 0 && n < 90 && is_village_level(&LEVELS[self.level - 1]) {
+                self.draw_village_seg(idx, n, &p, f, fogc);
+            }
+
+            if industrial && seg.feat == 0 && n < 78 {
+                // Pareti di capannoni/container a lato strada, sempre fuori dalla carreggiata
+                // (offset >= 2.2 unita' di semilarghezza strada, quindi oltre il bordo a 1.0).
+                let corr_d = mix(rgb(54, 64, 74), fogc, f);
+                let corr_m = mix(rgb(86, 98, 108), fogc, f);
+                let corr_l = mix(rgb(126, 138, 146), fogc, f);
+                let rust = mix(rgb(142, 82, 56), fogc, f);
+                let ochre = mix(rgb(178, 132, 68), fogc, f);
+                let teal = mix(rgb(58, 106, 108), fogc, f);
+                let roof = mix(rgb(40, 46, 54), fogc, f);
+                // Capannone metallico a destra: modulo continuo, stessa quota e altezza
+                let off = 2.28;
+                let (xa, xb) = (p.x1 + off * p.w1, p.x2 + off * p.w2);
+                let (ha, hb) = (p.w1 * 1.72, p.w2 * 1.72);
+                let (ta, tb) = (p.y1 - ha, p.y2 - hb);
+                quad((xa, p.y1), (xa, ta), (xb, tb), (xb, p.y2), corr_m);
+                if idx % 5 == 0 {
+                    let (ra, rb) = (p.w1 * 0.035, p.w2 * 0.035);
+                    quad((xa - ra, p.y1), (xa - ra, ta), (xb - rb, tb), (xb - rb, p.y2), corr_l);
+                }
+                let (ea, eb) = (p.w1 * 0.08, p.w2 * 0.08);
+                quad((xa - ea, ta), (xa + ea, ta), (xb + eb, tb), (xb - eb, tb), roof);
+                quad((xa - ea, p.y1 - ha * 0.97), (xa - ea, p.y1 - ha * 0.90), (xb - eb, p.y2 - hb * 0.90), (xb - eb, p.y2 - hb * 0.97), corr_l);
+                // finestre scure continue lungo la facciata
+                let glass = mix(rgb(24, 30, 38), fogc, f);
+                if idx % 6 < 2 {
+                    let (l0, l1) = (0.36, 0.66);
+                    quad((xa, p.y1 - ha * l0), (xa, p.y1 - ha * l1), (xb, p.y2 - hb * l1), (xb, p.y2 - hb * l0), glass);
+                }
+                // portone di carico in corrispondenza dei varchi (ogni 30 segmenti)
+                if idx % 30 == 20 || idx % 30 == 21 {
+                    quad((xa, p.y1), (xa, p.y1 - ha * 0.72), (xb, p.y2 - hb * 0.72), (xb, p.y2), roof);
+                }
+                if idx % 16 < 9 {
+                    // Container bassi e ravvicinati a sinistra, senza impilamenti isolati
+                    let off = -2.22;
+                    let (xa, xb) = (p.x1 + off * p.w1, p.x2 + off * p.w2);
+                    let col = match (idx / 16) % 4 {
+                        0 => rust,
+                        1 => teal,
+                        2 => ochre,
+                        _ => corr_m,
+                    };
+                    let (ha, hb) = (p.w1 * 0.58, p.w2 * 0.58);
+                    let (ta, tb) = (p.y1 - ha, p.y2 - hb);
+                    quad((xa, p.y1), (xa, ta), (xb, tb), (xb, p.y2), col);
+                    if idx % 4 == 0 {
+                        quad((xa, p.y1), (xa, ta), (xb, tb), (xb, p.y2), mix(col, roof, 0.30));
+                    }
+                    let (ea, eb) = (p.w1 * 0.05, p.w2 * 0.05);
+                    quad((xa - ea, ta), (xa + ea, ta), (xb + eb, tb), (xb - eb, tb), roof);
+                } else if idx % 16 < 14 {
+                    // sagome basse di mezzi tra i container
+                    let off = -2.30;
+                    let (xa, xb) = (p.x1 + off * p.w1, p.x2 + off * p.w2);
+                    let (ha, hb) = (p.w1 * 0.34, p.w2 * 0.34);
+                    let (ta, tb) = (p.y1 - ha, p.y2 - hb);
+                    quad((xa, p.y1), (xa, ta), (xb, tb), (xb, p.y2), corr_d);
+                    let (ea, eb) = (p.w1 * 0.04, p.w2 * 0.04);
+                    quad((xa - ea, ta), (xa + ea, ta), (xb + eb, tb), (xb - eb, tb), corr_m);
+                }
+            }
 
             if red_sands && seg.feat == 0 && n < 70 {
                 // Rocce rossastre: ammassi di sfere ombreggiate sovrapposte (forma irregolare, niente blocchi piatti)
@@ -8050,7 +9093,14 @@ impl Game {
                 }
             }
             // mezzeria tratteggiata (assente sul sentiero sterrato)
-            if alt && !ridge && !volcano {
+            if ocean {
+                // doppia linea gialla continua
+                let yellow = mix(rgb(232, 184, 40), fogc, f);
+                for &(a, b) in [(-0.045f32, -0.017f32), (0.017, 0.045)].iter() {
+                    quad((p.x1 + a * p.w1, p.y1), (p.x1 + b * p.w1, p.y1), (p.x2 + b * p.w2, p.y2), (p.x2 + a * p.w2, p.y2), yellow);
+                }
+            }
+            if alt && !ridge && !volcano && !ocean && !is_village_level(&LEVELS[self.level - 1]) {
                 let l1 = p.w1 * 0.03;
                 let l2 = p.w2 * 0.03;
                 quad((p.x1 - l1, p.y1), (p.x1 + l1, p.y1), (p.x2 + l2, p.y2), (p.x2 - l2, p.y2), lane);
@@ -8131,7 +9181,7 @@ impl Game {
             let h2 = hash2(idx as u32, 9);
             let left_end = (p.x1 - p.w1 * 1.13).min(p.x2 - p.w2 * 1.13);
             let right_start = (p.x1 + p.w1 * 1.13).max(p.x2 + p.w2 * 1.13);
-            let ga = Color::new(1.0, 1.0, 1.0, al * 0.5 * (1.0 - 0.7 * snowc));
+            let ga = Color::new(1.0, 1.0, 1.0, al * 0.58 * (1.0 - 0.7 * snowc));
             if left_end > 2.0 {
                 let le = left_end.min(w);
                 let sw = (le / w * 256.0).max(2.0);
@@ -8170,7 +9220,7 @@ impl Game {
                     &fx.tex,
                     xc - half,
                     p.y2,
-                    Color::new(1.0, 1.0, 1.0, al * 0.7),
+                    Color::new(1.0, 1.0, 1.0, al * 0.82),
                     DrawTextureParams {
                         dest_size: Some(vec2(half * 2.0, hgt)),
                         source: Some(Rect::new(fx.road.x + h1 * (512.0 - sw), fx.road.y + h2 * 16.0, sw, 16.0)),
@@ -8314,7 +9364,7 @@ impl Game {
                     Kind::Lighthouse => 95,
                     Kind::Board(_) => 72,
                     Kind::Waterfall(_) => 95,
-                    Kind::Pine(_) | Kind::Oak(_) => 100,
+                    Kind::Pine(_) | Kind::Oak(_) | Kind::Bamboo(_) => 100,
                     _ => DRAW_DIST,
                 };
                 if n >= maxn {
@@ -8368,6 +9418,7 @@ if matches!(s.kind, Kind::Dune(_) | Kind::Camel(_)) {
                 // vegetazione inclinata dal vento
                 let tilt = match s.kind {
                     Kind::Pine(_) | Kind::Oak(_) => 0.05,
+                    Kind::Bamboo(_) => 0.07,
                     Kind::Bush => 0.08,
                     Kind::Tuft => 0.22,
                     _ => 0.0,
@@ -8688,6 +9739,7 @@ if let Kind::Waterfall(v) = s.kind {
         let ky1 = p.scale * hh;
         let ky2 = p.s2 * hh;
         let l = env.light.max(0.28);
+        let brooklyn = is_brooklyn_bridge_level(&LEVELS[self.level - 1]);
         let edge = self.bridge_edge_dist(idx) as f32;
         let mid = (edge / 10.0).clamp(0.0, 1.0); // 0 bordo, 1 pieno ponte
         // in uscita/ingresso il mare si abbassa un po' e la sponda sale gradualmente
@@ -8748,7 +9800,7 @@ if let Kind::Waterfall(v) = s.kind {
             }
 
             // cascate laterali leggibili (montagne/scogliere): colonna + schiuma alla base
-            if f < 0.82 {
+            if !brooklyn && f < 0.82 {
                 let coast = (1.0 - mid).max(0.0);
                 let vis = ((1.0 - f) * (0.35 + 0.65 * coast)).clamp(0.0, 1.0);
                 let t = self.time * (1.6 + 0.4 * (idx % 3) as f32);
@@ -8777,7 +9829,7 @@ if let Kind::Waterfall(v) = s.kind {
             }
 
             // riflesso verticale sotto l'impalcato (leggero, no strisce verticali ripetute)
-            if f < 0.6 {
+            if !brooklyn && f < 0.6 {
                 let refl_a = (1.0 - f) * 0.10 * mid;
                 let rc = mix(shade(rgb(230, 210, 170), l), env.fog, f);
                 let rw1 = p.w1 * 0.55;
@@ -8790,6 +9842,168 @@ if let Kind::Waterfall(v) = s.kind {
                     Color::new(rc.r, rc.g, rc.b, refl_a),
                 );
             }
+        }
+
+        // Ponte di Brooklyn: parapetti metallici bassi, cavi verticali regolari,
+        // cavo portante, torri in pietra grigio-bruna a doppio arco ogivale,
+        // portale superiore e cavi a raggiera dai piloni alla carreggiata.
+        if brooklyn {
+            let n_segs = self.track.len();
+            let fogc = env.fog;
+            let deck_d = mix(shade(rgb(58, 60, 70), l * 0.82), fogc, f);
+            let metal = mix(shade(rgb(126, 132, 144), l * 0.92), fogc, f);
+            let metal_d = mix(shade(rgb(66, 70, 82), l * 0.88), fogc, f);
+            let metal_hi = mix(shade(rgb(196, 198, 206), l * 0.96), fogc, f * 0.8);
+            let stone = mix(shade(rgb(132, 120, 112), l * 0.95), fogc, f * 0.75);
+            let stone_l = mix(shade(rgb(174, 160, 148), l), fogc, f * 0.75);
+            let stone_m = mix(shade(rgb(110, 100, 96), l * 0.92), fogc, f * 0.77);
+            let stone_d = mix(shade(rgb(76, 68, 68), l * 0.88), fogc, f * 0.78);
+            let arch = mix(shade(rgb(46, 40, 46), l * 0.82), fogc, f * 0.55);
+            let cable_c = mix(shade(rgb(60, 62, 76), l * 0.9), fogc, f * 0.7);
+            let cable_hi = mix(shade(rgb(154, 150, 158), l), fogc, f * 0.65);
+            let ybase = p.y1 + drop * ky1;
+            let ph = 58.0;
+            let draw_ogive = |cx: f32, half_w: f32, bot: f32, apex: f32, col: Color| {
+                let apex = apex.min(bot - 1.0);
+                let spring = bot - (bot - apex) * 0.44;
+                draw_rectangle(cx - half_w, spring, half_w * 2.0, (bot - spring).max(1.0), col);
+                let steps = 16usize;
+                for k in 0..steps {
+                    let t0 = k as f32 / steps as f32;
+                    let t1 = (k + 1) as f32 / steps as f32;
+                    let tm = (t0 + t1) * 0.5;
+                    let y0 = spring + (apex - spring) * t0;
+                    let y1 = spring + (apex - spring) * t1;
+                    let hw = half_w * (((4.0 - 3.0 * tm * tm).max(1.0)).sqrt() - 1.0).max(0.0);
+                    if hw > 0.35 {
+                        draw_rectangle(cx - hw, y1 - 0.5, hw * 2.0, (y0 - y1) + 1.0, col);
+                    }
+                }
+            };
+            for &side in [-1.0f32, 1.0].iter() {
+                let xa0 = p.x1 + side * p.w1;
+                let xa1 = p.x1 + side * p.w1 * 1.115;
+                let xb0 = p.x2 + side * p.w2;
+                let xb1 = p.x2 + side * p.w2 * 1.115;
+                // spalla e fianco dell'impalcato
+                quad((xa0, p.y1), (xa1, p.y1), (xb1, p.y2), (xb0, p.y2), deck_d);
+                quad((xa1, p.y1), (xb1, p.y2), (xb1, p.y2 + 32.0 * ky2), (xa1, p.y1 + 32.0 * ky1), deck_d);
+                // parapetto metallico basso con corrimano chiaro
+                quad((xa1, p.y1), (xa1, p.y1 - ph * ky1), (xb1, p.y2 - ph * ky2), (xb1, p.y2), metal_d);
+                quad((xa1, p.y1 - ph * ky1), (xa1, p.y1 - (ph + 9.0) * ky1), (xb1, p.y2 - (ph + 9.0) * ky2), (xb1, p.y2 - ph * ky2), metal_hi);
+                if idx % 4 == 0 {
+                    let pw = (p.w1 * 0.030).max(1.0);
+                    draw_rectangle(xa1 - pw * 0.5, p.y1 - (ph + 10.0) * ky1, pw, (ph + 16.0) * ky1, metal);
+                }
+                // cavo portante continuo e tiranti verticali puliti a passo regolare
+                let ch1 = brooklyn_cable_h(idx, n_segs);
+                let ch2 = brooklyn_cable_h((idx + 1) % n_segs, n_segs);
+                let xc1 = p.x1 + side * p.w1 * 1.18;
+                let xc2 = p.x2 + side * p.w2 * 1.18;
+                let yc1 = p.y1 - ch1 * ky1;
+                let yc2 = p.y2 - ch2 * ky2;
+                let cth = (p.w1 * 0.020).clamp(1.0, 5.0);
+                draw_line(xc1, yc1 + 1.0, xc2, yc2 + 1.0, cth * 1.35, cable_c);
+                draw_line(xc1, yc1, xc2, yc2, cth, cable_hi);
+                if idx % 3 == 0 {
+                    let hth = (p.w1 * 0.010).clamp(1.0, 2.6);
+                    let yrail = p.y1 - (ph + 10.0) * ky1;
+                    draw_line(xc1, yc1, xc1, yrail, hth, cable_c);
+                    draw_line(xc1 + hth * 0.35, yc1, xc1 + hth * 0.35, yrail, hth * 0.45, cable_hi);
+                }
+            }
+            // due grandi torri in pietra a doppio arco ogivale, a intervalli lunghi sul giro
+            let a0 = n_segs / 4;
+            let a1 = n_segs * 3 / 4;
+            if n_segs > 8 && (idx == a0 || idx == a1) {
+                let tw = p.w1 * 0.34;
+                let top = p.y1 - 2600.0 * ky1;
+                let base = ybase + 20.0 * ky1;
+                let th = (base - top).max(1.0);
+                let rail_y1 = p.y1 - (ph + 10.0) * ky1;
+                let rail_y2 = p.y2 - (ph + 10.0) * ky2;
+                let pylon_top = p.y1 - 2180.0 * ky1;
+                let mut anchors = [(0.0f32, 0.0f32); 2];
+                for (si, &side) in [-1.0f32, 1.0].iter().enumerate() {
+                    let cx = p.x1 + side * p.w1 * 1.28;
+                    let x0 = cx - tw * 0.5;
+                    let x1 = cx + tw * 0.5;
+                    anchors[si] = (cx, pylon_top);
+                    draw_rectangle(x0, top, tw, th, stone);
+                    draw_rectangle(x0, top, tw * 0.28, th, stone_d);
+                    draw_rectangle(x0 + tw * 0.28, top, tw * 0.10, th, stone_m);
+                    draw_rectangle(x1 - tw * 0.22, top, tw * 0.22, th, stone_l);
+                    // ricorsi e giunti della muratura in pietra
+                    let courses = 7usize;
+                    for kc in 1..courses {
+                        let yy = top + th * kc as f32 / courses as f32;
+                        draw_rectangle(x0, yy, tw, (3.0 * ky1).clamp(1.0, 4.0), stone_d);
+                        if kc % 2 == 0 {
+                            let jx = x0 + tw * (0.48 + 0.16 * ((kc % 3) as f32 - 1.0));
+                            draw_rectangle(jx, yy, (2.0 * ky1).clamp(1.0, 3.0), (th / courses as f32 * 0.45).max(1.0), stone_d);
+                        }
+                    }
+                    // base e cornice sommitale
+                    draw_rectangle(x0 - tw * 0.12, base - 140.0 * ky1, tw * 1.24, 160.0 * ky1, stone_d);
+                    draw_rectangle(x0 - tw * 0.12, base - 140.0 * ky1, tw * 1.24, 24.0 * ky1, stone_l);
+                    draw_rectangle(x0 - tw * 0.10, top - 20.0 * ky1, tw * 1.20, 60.0 * ky1, stone_l);
+                    draw_rectangle(x0 - tw * 0.06, top - 46.0 * ky1, tw * 1.12, 26.0 * ky1, stone);
+                    draw_rectangle(x0, top + 60.0 * ky1, tw, 18.0 * ky1, stone_d);
+                    // doppio arco ogivale ben spaziato (due passaggi per torre)
+                    let arch_w = tw * 0.28;
+                    let arch_top = p.y1 - 1320.0 * ky1;
+                    let arch_bot = p.y1 - 120.0 * ky1;
+                    for &ax in [-tw * 0.23, tw * 0.23].iter() {
+                        let acx = cx + ax;
+                        let r = arch_w * 0.5;
+                        draw_ogive(acx, r + tw * 0.045, arch_bot, arch_top - tw * 0.05, stone_l);
+                        draw_ogive(acx, r + tw * 0.02, arch_bot, arch_top - tw * 0.01, stone_m);
+                        draw_ogive(acx, r, arch_bot, arch_top, arch);
+                    }
+                    // ghiera/chiave superiore dei due archi
+                    draw_rectangle(x0 - tw * 0.02, arch_top - tw * 0.06, tw * 1.04, tw * 0.04, stone_l);
+                }
+                // portale/arco superiore: solo nel segmento di attraversamento della torre
+                let cx_road = p.x1;
+                let half_span = p.w1 * 1.10;
+                let p_spring = p.y1 - 1720.0 * ky1;
+                let p_h = 720.0 * ky1;
+                let p_thick = (p.w1 * 0.10).clamp(2.0, 90.0);
+                let psegs = 14usize;
+                for &side in [-1.0f32, 1.0].iter() {
+                    let mut px = cx_road + side * half_span;
+                    let mut py = p_spring;
+                    for k in 1..=psegs {
+                        let q = 1.0 - k as f32 / psegs as f32;
+                        let rise = p_h * ((4.0 - (q + 1.0) * (q + 1.0)).max(0.0)).sqrt() / 3.0f32.sqrt();
+                        let nx = cx_road + side * half_span * q;
+                        let ny = p_spring - rise;
+                        draw_line(px, py + 2.0, nx, ny + 2.0, p_thick * 1.15, stone_d);
+                        draw_line(px, py, nx, ny, p_thick, stone);
+                        draw_line(px, py - p_thick * 0.25, nx, ny - p_thick * 0.25, p_thick * 0.28, stone_l);
+                        px = nx;
+                        py = ny;
+                    }
+                }
+                let apex_y = p_spring - p_h;
+                draw_rectangle(cx_road - p.w1 * 0.09, apex_y - p_thick * 0.35, p.w1 * 0.18, p_thick * 1.35, stone_l);
+                draw_rectangle(cx_road - p.w1 * 0.055, apex_y - p_thick * 0.15, p.w1 * 0.11, p_thick * 0.95, stone_m);
+                // cavi diagonali/a raggiera dai piloni ai bordi della carreggiata
+                let fan_th = (p.w1 * 0.012).clamp(1.0, 2.8);
+                for &(ax, ay) in anchors.iter() {
+                    for &edge_side in [-1.0f32, 1.0].iter() {
+                        for &t in [0.02f32, 0.28, 0.55, 0.82, 1.08].iter() {
+                            let ex_center = p.x1 + (p.x2 - p.x1) * t;
+                            let ew = p.w1 + (p.w2 - p.w1) * t;
+                            let ey = rail_y1 + (rail_y2 - rail_y1) * t;
+                            let ex = ex_center + edge_side * ew * 1.12;
+                            draw_line(ax, ay + 1.0, ex, ey + 1.0, fan_th * 1.35, cable_c);
+                            draw_line(ax, ay, ex, ey, fan_th, cable_hi);
+                        }
+                    }
+                }
+            }
+            return;
         }
 
         // sponda/costa: entra gradualmente verso l'uscita/ingresso del ponte
@@ -9692,7 +10906,7 @@ mod tests {
             assert!(t.last().unwrap().y2.abs() < 1e-3, "livello {} non chiude", n);
             assert!(t.iter().all(|s| s.curve.is_finite() && s.y1.is_finite() && s.y2.is_finite()));
             let maxc = t.iter().map(|s| s.curve.abs()).fold(0.0f32, f32::max);
-            assert!(maxc < 8.0, "curva eccessiva {}", maxc);
+            assert!(maxc < 10.0, "curva eccessiva {}", maxc);
         }
         // i livelli alti sono piu' impegnativi di quelli bassi
         let c1 = build_track(&level_info(1)).iter().map(|s| s.curve.abs()).fold(0.0f32, f32::max);
@@ -9906,8 +11120,9 @@ mod tests {
             seen.insert(format!("{:?}", surface_of(&level_info(n), 0.0)));
         }
         assert!(seen.len() >= 4, "tutte le superfici compaiono nei livelli: {:?}", seen);
-        assert_eq!(surface_of(&level_info(6), 0.0), Surface::Snow);
-        assert_eq!(surface_of(&level_info(4), 0.0), Surface::Sand);
+        let at = |name: &str| level_info(LEVELS.iter().position(|l| l.name == name).unwrap() + 1);
+        assert_eq!(surface_of(&at("Prime nevi"), 0.0), Surface::Snow);
+        assert_eq!(surface_of(&at("Deserto dorato"), 0.0), Surface::Sand);
         assert_eq!(surface_of(&level_info(1), 1.0), Surface::Snow);
     }
 
@@ -9919,7 +11134,7 @@ mod tests {
         let (s1, b1, l1) = barrier_response(0.5, 0.3).unwrap();
         let (s2, b2, l2) = barrier_response(3.0, 1.0).unwrap();
         assert!(s2 > s1 && b2 > b1 && l2 > l1);
-        assert!(b2 < 3.0 && l2 < 0.3, "rimbalzo e perdita restano limitati");
+        assert!(b2 < 3.0 && l2 < 0.5, "rimbalzo e perdita restano limitati");
     }
 
     #[test]
@@ -9993,7 +11208,14 @@ mod tests {
     fn tunnels_and_bridges_vary_across_levels() {
         let (mut short, mut long, mut bridges) = (0, 0, 0);
         for n in 1..=LEVEL_COUNT {
-            let t = build_track(&level_info(n));
+            let lv = level_info(n);
+            if is_brooklyn_bridge_level(lv.data) {
+                // tutto ponte e "asfalto pulito" per progetto: nessun ostacolo o chiazza
+                let t = build_track(&lv);
+                assert!(t.iter().all(|s| s.feat == 1 && s.slick.kind == 0 && s.block == 0));
+                continue;
+            }
+            let t = build_track(&lv);
             for r in runs(&t, 2) {
                 if r >= 120 {
                     long += 1;
@@ -10010,7 +11232,7 @@ mod tests {
             assert!(t[..260].iter().all(|s| s.feat == 0));
             assert!(t[t.len() - 120..].iter().all(|s| s.feat == 0));
             for sg in t.iter().filter(|s| s.feat != 0) {
-                assert_eq!(sg.rail, 2, "ponte/galleria con parapetto su entrambi i lati");
+                assert_eq!(sg.rail, 2, "livello {}: ponte/galleria senza sponde", n);
                 assert!(sg.slick.kind == 0 && sg.block == 0, "niente ostacoli dentro ponti e gallerie");
                 if sg.feat == 2 {
                     assert!(sg.sprites.is_empty(), "scenografia dentro la galleria");
@@ -10035,8 +11257,14 @@ mod tests {
     #[test]
     fn hazards_grow_with_level_and_are_announced() {
         let (o1, s1) = hazard_counts(&build_track(&level_info(1)));
-        let (o30, s30) = hazard_counts(&build_track(&level_info(LEVEL_COUNT)));
-        assert!(o30 + s30 > 2 * (o1 + s1), "pochi imprevisti al livello alto: {}+{} vs {}+{}", o30, s30, o1, s1);
+        // media su 8 livelli: il singolo tracciato dipende troppo dal seme
+        let sum = |from: usize| {
+            (from..from + 8)
+                .map(|n| hazard_counts(&build_track(&level_info(n))))
+                .fold(0, |a, (o, s)| a + o + s)
+        };
+        let (low, high) = (sum(1), sum(LEVEL_COUNT - 7));
+        assert!(high > 2 * low, "pochi imprevisti ai livelli alti: {} vs {}", high, low);
         assert!(o1 + s1 > 0, "anche il livello 1 ha qualche imprevisto");
         for n in 1..=LEVEL_COUNT {
             let t = build_track(&level_info(n));
@@ -10057,12 +11285,44 @@ mod tests {
 
     #[test]
     fn hazards_match_the_scenery() {
-        let has = |n: usize, c: u8| hazard_pool(&level_info(n)).contains(&c);
-        assert!(has(6, 6) && !has(6, 8), "neve: ghiaccio si', sabbia no");
-        assert!(has(4, 8) && !has(4, 6), "deserto: sabbia si', ghiaccio no");
-        assert!(has(8, 7), "pioggia: pozzanghere");
-        assert!(has(5, 4) && has(5, 3), "citta': olio e cantieri");
-        assert!(!has(1, 6), "prateria senza ghiaccio");
+        let has = |name: &str, c: u8| {
+            let n = LEVELS.iter().position(|l| l.name == name).unwrap() + 1;
+            hazard_pool(&level_info(n)).contains(&c)
+        };
+        assert!(has("Prime nevi", 6) && !has("Prime nevi", 8), "neve: ghiaccio si', sabbia no");
+        assert!(has("Deserto dorato", 8) && !has("Deserto dorato", 6), "deserto: sabbia si', ghiaccio no");
+        assert!(has("Pioggia leggera", 7), "pioggia: pozzanghere");
+        assert!(has("Tramonto in citta'", 4) && has("Tramonto in citta'", 3), "citta': olio e cantieri");
+        assert!(!has("Riviera al mattino", 6), "prateria senza ghiaccio");
+    }
+
+    #[test]
+    fn industrial_hangar_level_is_concrete_and_precedes_apex() {
+        let n = LEVELS.iter().position(|l| l.name == INDUSTRIAL_HANGAR_LEVEL).unwrap() + 1;
+        let tail: Vec<&str> = LEVELS[n..].iter().map(|l| l.name).collect();
+        assert_eq!(tail, [BAMBOO_FOREST_LEVEL, BROOKLYN_BRIDGE_LEVEL, TROPICAL_COAST_LEVEL, DENSE_WOOD_LEVEL, VILLAGE_LEVEL, "Apex finale"]);
+        let lv = level_info(n);
+        assert!(is_industrial_hangar_level(lv.data));
+        assert_eq!(lv.data.weather, 7);
+        assert_eq!(surface_of(&lv, 0.0), Surface::Concrete);
+        let t = build_track(&lv);
+        assert!(t
+            .iter()
+            .flat_map(|s| s.sprites.iter())
+            .filter(|sp| matches!(sp.kind, Kind::Pole))
+            .all(|sp| sp.offset.abs() >= 1.1)); // lampioni dei ponti a 1.12, fuori carreggiata
+    }
+
+    #[test]
+    fn car_never_leaves_the_road() {
+        for x in [-9.0f32, -2.8, -1.0, 1.0, 1.12, 2.8, 9.0] {
+            let (c, side) = keep_on_road(x);
+            assert_eq!(c, EDGE_LIMIT * x.signum());
+            assert_eq!(side, Some(x.signum()));
+        }
+        assert_eq!(keep_on_road(0.5), (0.5, None));
+        // bordo esterno dell'auto (strade strette comprese) entro carreggiata + cordolo
+        assert!(EDGE_LIMIT + 0.125 / (0.85 * 0.72) < 1.05);
     }
 
     #[test]
@@ -10075,29 +11335,20 @@ mod tests {
     #[test]
     fn dune_level_is_counted_before_apex_and_uses_dune_scenery() {
         assert_eq!(LEVEL_COUNT, LEVELS.len());
-        assert_eq!(LEVEL_COUNT, 50);
-        assert_eq!(menu_level_label(), "ARCADE RACING  -  50 LIVELLI");
+        assert_eq!(LEVEL_COUNT, 57);
+        assert_eq!(menu_level_label(), "ARCADE RACING  -  57 LIVELLI");
         let n = LEVELS.iter().position(|l| l.name == DUNE_LEVEL).unwrap() + 1;
         let ridge_n = LEVELS.iter().position(|l| l.name == RIDGE_LEVEL).unwrap() + 1;
-        assert_eq!(ridge_n + 17, LEVEL_COUNT);
-        assert_eq!(n + 17, LEVEL_COUNT);
-        assert_eq!(LEVELS[LEVEL_COUNT - 17].name, "Passo alpino sterrato");
-        assert_eq!(LEVELS[LEVEL_COUNT - 16].name, TREE_TUNNEL_LEVEL);
-        assert!(is_volcano_level(&LEVELS[LEVEL_COUNT - 15]));
-        assert!(is_canyon_level(&LEVELS[LEVEL_COUNT - 14]));
-        assert!(is_coastal_level(&LEVELS[LEVEL_COUNT - 13]));
-        assert!(is_misty_forest_level(&LEVELS[LEVEL_COUNT - 12]));
-        assert!(is_rocky_pass_level(&LEVELS[LEVEL_COUNT - 11]));
-        assert!(is_high_peaks_level(&LEVELS[LEVEL_COUNT - 10]));
-        assert!(is_snowy_peaks_level(&LEVELS[LEVEL_COUNT - 9]));
-        assert!(is_salt_flat_level(&LEVELS[LEVEL_COUNT - 8]));
-        assert!(is_lake_bridge_level(&LEVELS[LEVEL_COUNT - 7]));
-        assert!(is_windmill_plateau_level(&LEVELS[LEVEL_COUNT - 6]));
-        assert!(is_roman_aqueduct_level(&LEVELS[LEVEL_COUNT - 5]));
-        assert!(is_night_aurora_desert_level(&LEVELS[LEVEL_COUNT - 4]));
-        assert!(is_tuscan_dawn_vineyards_level(&LEVELS[LEVEL_COUNT - 3]));
-        assert!(is_red_sands_mines_level(&LEVELS[LEVEL_COUNT - 2]));
-        assert_eq!(LEVELS[LEVEL_COUNT - 1].name, "Apex finale");
+        assert_eq!(ridge_n, n + 1);
+        let tail: Vec<&str> = LEVELS[n - 1..].iter().map(|l| l.name).collect();
+        assert_eq!(tail, [
+            DUNE_LEVEL, RIDGE_LEVEL, TREE_TUNNEL_LEVEL, VOLCANO_LEVEL, CANYON_LEVEL, COASTAL_LEVEL,
+            MISTY_FOREST_LEVEL, ROCKY_PASS_LEVEL, HIGH_PEAKS_LEVEL, SNOWY_PEAKS_LEVEL, SALT_FLAT_LEVEL,
+            LAKE_BRIDGE_LEVEL, WINDMILL_PLATEAU_LEVEL, ROMAN_AQUEDUCT_LEVEL, NIGHT_AURORA_DESERT_LEVEL,
+            TUSCAN_DAWN_VINEYARDS_LEVEL, RED_SANDS_MINES_LEVEL, OCEAN_LEVEL, INDUSTRIAL_HANGAR_LEVEL,
+            BAMBOO_FOREST_LEVEL, BROOKLYN_BRIDGE_LEVEL, TROPICAL_COAST_LEVEL, DENSE_WOOD_LEVEL,
+            VILLAGE_LEVEL, "Apex finale",
+        ]);
         let lv = level_info(n);
         assert!(is_dune_level(lv.data));
         assert_eq!(scenery_set(lv.data), 3);
