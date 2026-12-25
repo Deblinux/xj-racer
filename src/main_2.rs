@@ -10,7 +10,7 @@ const CAM_H: f32 = 1000.0;
 const FOV_DEG: f32 = 100.0;
 const FOREST_DENSITY: f32 = 1.0; // moltiplicatore alberi nei livelli bosco (0.5 = meta', piu' FPS)
 const DRAW_DIST: usize = 110; // abbassalo (es. 80) se servono piu' FPS
-const RUMBLE_LEN: usize = 3;
+const RUMBLE_LEN: usize = 2; // cigli/bande a terra piu' fitti
 const LEN_MUL: usize = 2;
 
 // ---------- Fisica ----------
@@ -120,6 +120,19 @@ fn natural(c: Color, k: f32) -> Color {
 fn text_shadow(s: &str, x: f32, y: f32, size: f32, col: Color) {
     draw_text(s, x + 1.5, y + 1.5, size, BLACK);
     draw_text(s, x, y, size, col);
+}
+
+/// Sirena leggera stile Hot Pursuit: due lampi alternati, nessuna allocazione.
+fn police_lights(x: f32, y: f32, dw: f32, alpha: f32, t: f32) {
+    let bw = (dw * 0.20).max(2.0);
+    let bh = (dw * 0.09).max(1.5);
+    let flip = (t * 7.0).sin() > 0.0;
+    let r = if flip { 1.0 } else { 0.25 };
+    let b = if flip { 0.25 } else { 1.0 };
+    draw_circle(x - bw * 0.5, y - bh * 0.5, bw * 1.7, Color::new(1.0, 0.12, 0.10, 0.24 * r * alpha));
+    draw_circle(x + bw * 0.5, y - bh * 0.5, bw * 1.7, Color::new(0.14, 0.40, 1.0, 0.24 * b * alpha));
+    draw_rectangle(x - bw, y - bh, bw, bh, Color::new(1.0, 0.14, 0.12, (0.45 + 0.55 * r) * alpha));
+    draw_rectangle(x, y - bh, bw, bh, Color::new(0.14, 0.42, 1.0, (0.45 + 0.55 * b) * alpha));
 }
 
 fn sstep(e0: f32, e1: f32, x: f32) -> f32 {
@@ -1601,12 +1614,24 @@ fn gen_grain_road() -> Canvas {
     let mut c = Canvas::new(512, 32);
     c.fill_px(0, 0, 511, 31, |x, y| {
         let n = noise(x, y, 211);
-        if n > 0.87 {
-            Some([208.0, 207.0, 204.0, 0.34])
-        } else if n < 0.16 {
-            Some([0.0, 0.0, 0.0, 0.36])
-        } else if noise(x / 2, y / 2, 213) > 0.93 {
-            Some([150.0, 150.0, 156.0, 0.22])
+        let n2 = noise(x / 2, y, 212);
+        let fine = noise(x * 2, y * 2, 214);
+        // crepe scure piu' marcate, giunte irregolari e usura dell'asfalto
+        let crack = (vnoise(x as f32 * 0.18, y as f32 * 0.85, 215) - 0.5).abs();
+        let crack2 = (vnoise(x as f32 * 0.07 + 17.0, y as f32 * 0.35, 216) - 0.5).abs();
+        let wear = vnoise(x as f32 * 0.045, y as f32 * 0.30, 217);
+        if crack < 0.028 || crack2 < 0.020 {
+            Some([10.0, 10.0, 12.0, 0.72])
+        } else if wear > 0.66 && n > 0.62 {
+            Some([230.0, 222.0, 208.0, 0.40]) // strisciata chiara di gomme/usura
+        } else if n > 0.78 {
+            Some([214.0, 212.0, 206.0, 0.55])
+        } else if n < 0.20 || fine < 0.14 {
+            Some([0.0, 0.0, 0.0, 0.62])
+        } else if n2 > 0.86 {
+            Some([152.0, 148.0, 142.0, 0.36])
+        } else if fine > 0.90 {
+            Some([190.0, 188.0, 182.0, 0.28])
         } else {
             None
         }
@@ -2993,41 +3018,41 @@ impl Weather {
         match self {
             Weather::Sun => mk_env(
                 [
-                    rgb(78, 122, 180),
-                    rgb(132, 170, 204),
-                    rgb(204, 212, 212),
-                    rgb(94, 104, 54),
-                    rgb(88, 98, 50),
-                    rgb(74, 74, 78),
-                    rgb(70, 70, 74),
-                    rgb(166, 62, 54),
-                    rgb(204, 202, 194),
-                    rgb(206, 204, 190),
-                    rgb(118, 138, 160),
-                    rgb(72, 90, 68),
-                    rgb(255, 252, 246),
-                    rgb(255, 247, 229),
+                    rgb(34, 58, 128),   // cielo alto più profondo (contrasto Hot Pursuit)
+                    rgb(255, 132, 62),  // fascia tramonto calda
+                    rgb(255, 176, 118), // foschia/orizzonte coerente col tramonto
+                    rgb(70, 92, 42),
+                    rgb(62, 84, 38),
+                    rgb(52, 54, 60),    // asfalto più scuro
+                    rgb(46, 48, 54),
+                    rgb(214, 72, 46),   // rumble rosso acceso
+                    rgb(236, 234, 224),
+                    rgb(248, 236, 170), // segnaletica più leggibile
+                    rgb(96, 78, 92),
+                    rgb(54, 62, 58),
+                    rgb(255, 246, 236),
+                    rgb(255, 224, 186),
                 ],
-                [1.8, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.05, 0.4, 0.95],
+                [2.1, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.05, 0.35, 0.95],
             ),
             Weather::Wind => mk_env(
                 [
-                    rgb(96, 128, 168),
-                    rgb(150, 174, 196),
-                    rgb(198, 204, 202),
-                    rgb(102, 106, 56),
-                    rgb(96, 100, 52),
-                    rgb(76, 76, 80),
-                    rgb(72, 72, 76),
-                    rgb(160, 64, 56),
-                    rgb(200, 198, 190),
-                    rgb(200, 198, 186),
-                    rgb(130, 146, 162),
-                    rgb(82, 94, 70),
-                    rgb(240, 240, 238),
-                    rgb(246, 244, 236),
+                    rgb(52, 74, 126),
+                    rgb(232, 138, 84),  // crepuscolo caldo anche col vento
+                    rgb(226, 170, 132),
+                    rgb(88, 96, 48),
+                    rgb(80, 88, 44),
+                    rgb(54, 56, 62),
+                    rgb(48, 50, 56),
+                    rgb(210, 70, 50),
+                    rgb(228, 226, 216),
+                    rgb(244, 232, 168),
+                    rgb(112, 96, 104),
+                    rgb(68, 78, 62),
+                    rgb(246, 236, 228),
+                    rgb(255, 220, 188),
                 ],
-                [2.4, 0.95, 0.0, 0.0, 0.0, 0.0, 0.0, 0.7, 0.0, 0.97, 1.0, 0.65, 0.92],
+                [2.6, 0.95, 0.0, 0.0, 0.0, 0.0, 0.0, 0.75, 0.0, 0.97, 1.0, 0.6, 0.92],
             ),
             Weather::Rain => mk_env(
                 [
@@ -3110,22 +3135,22 @@ impl Weather {
             ),
             Weather::Cloudy => mk_env(
                 [
-                    rgb(92, 104, 122),
-                    rgb(140, 150, 162),
-                    rgb(176, 182, 188),
-                    rgb(84, 98, 52),
-                    rgb(80, 94, 48),
-                    rgb(70, 72, 76),
-                    rgb(66, 68, 72),
-                    rgb(150, 60, 54),
-                    rgb(190, 190, 186),
-                    rgb(200, 200, 190),
-                    rgb(118, 130, 146),
-                    rgb(68, 84, 66),
-                    rgb(200, 204, 210),
-                    rgb(240, 242, 244),
+                    rgb(58, 62, 96),
+                    rgb(196, 112, 86),  // tramonto caldo tra le nuvole
+                    rgb(176, 126, 112),
+                    rgb(72, 86, 46),
+                    rgb(66, 80, 42),
+                    rgb(50, 52, 58),
+                    rgb(44, 46, 52),
+                    rgb(206, 64, 52),
+                    rgb(224, 222, 214),
+                    rgb(244, 232, 170),
+                    rgb(96, 92, 108),
+                    rgb(58, 66, 60),
+                    rgb(214, 204, 206),
+                    rgb(255, 226, 204),
                 ],
-                [3.0, 0.80, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.15, 0.98, 0.30, 1.0, 0.98],
+                [3.2, 0.82, 0.0, 0.0, 0.0, 0.0, 0.0, 0.15, 0.18, 0.98, 0.28, 1.0, 0.98],
             ),
             Weather::Storm => with_storm(
                 mk_env(
@@ -3707,8 +3732,12 @@ fn apply_level_pal(env: &mut Env, pal: &[[u8; 3]; 8], fogm: f32, grip_mul: f32) 
     for c in [&mut env.grass_a, &mut env.grass_b, &mut env.rumble_a] {
         *c = natural(*c, 0.18);
     }
-    env.road_a = natural(env.road_a, 0.25);
-    env.road_b = natural(env.road_b, 0.25);
+    env.road_a = shade(natural(env.road_a, 0.25), 0.80); // asfalto piu' scuro, contrasto con la segnaletica
+    env.road_b = shade(natural(env.road_b, 0.25), 0.80);
+    // foschia ancorata al cielo: orizzonte e nebbia condividono la stessa tinta calda
+    if env.light > 0.5 && env.sun > 0.2 {
+        env.fog = mix(env.fog, env.sky_mid, 0.28);
+    }
     env.fog_density *= fogm;
     env.grip = (env.grip * grip_mul).clamp(0.15, 1.0);
 }
@@ -4732,15 +4761,21 @@ impl Builder {
             if is_ridge_level(d) {
                 // Passo alpino sterrato: sentiero di montagna, senza guardrail/pali, rocce basse e pini radi.
                 for &side in [-1.0f32, 1.0].iter() {
-                    if i % 10 == 0 && rnd(&mut seed) < 0.55 {
-                        let off = 1.7 + rnd(&mut seed) * 1.5;
-                        add.push(Sprite { kind: Kind::Pine(((i / 10) % 4) as u8), offset: side * off, scale: 0.72 + rnd(&mut seed) * 0.35 });
-                    } else if i % 7 == 0 && rnd(&mut seed) < 0.45 {
-                        let off = 1.45 + rnd(&mut seed) * 1.1;
-                        add.push(Sprite { kind: Kind::Rock, offset: side * off, scale: 0.50 + rnd(&mut seed) * 0.35 });
-                    } else if i % 6 == 0 && rnd(&mut seed) < 0.30 {
-                        let off = 1.35 + rnd(&mut seed) * 0.9;
-                        add.push(Sprite { kind: Kind::Tuft, offset: side * off, scale: 0.75 + rnd(&mut seed) * 0.30 });
+                    if i % 7 == 0 && rnd(&mut seed) < 0.72 {
+                        let off = 1.62 + rnd(&mut seed) * 1.25;
+                        add.push(Sprite { kind: Kind::Pine(((i / 7) % 4) as u8), offset: side * off, scale: 0.74 + rnd(&mut seed) * 0.38 });
+                    } else if i % 5 == 0 && rnd(&mut seed) < 0.55 {
+                        let off = 1.40 + rnd(&mut seed) * 0.95;
+                        add.push(Sprite { kind: Kind::Rock, offset: side * off, scale: 0.52 + rnd(&mut seed) * 0.38 });
+                    }
+                    if i % 4 == 0 && rnd(&mut seed) < 0.55 {
+                        let off = 1.18 + rnd(&mut seed) * 0.65;
+                        add.push(Sprite { kind: Kind::Tuft, offset: side * off, scale: 0.78 + rnd(&mut seed) * 0.35 });
+                    }
+                    // fila di cespugli bassi vicina al ciglio per dare velocita'
+                    if i % 3 == 0 && rnd(&mut seed) < 0.45 {
+                        let off = 1.10 + rnd(&mut seed) * 0.35;
+                        add.push(Sprite { kind: Kind::Bush, offset: side * off, scale: 0.55 + rnd(&mut seed) * 0.35 });
                     }
                 }
                 self.segs[i].sprites = add;
@@ -4752,24 +4787,29 @@ impl Builder {
                 for &side in [-1.0f32, 1.0].iter() {
                     // Nei tratti più fitti gli alberi più alti/chiome si avvicinano leggermente al centro,
                     // ma restano ben fuori dalla carreggiata (bordo pista = 1.0, margine sicurezza ampio).
-                    let off = (1.58 - dense * 0.10) + rnd(&mut seed) * 0.30;
+                    let off = (1.54 - dense * 0.12) + rnd(&mut seed) * 0.26;
                     let var = ((i / 2 + (side > 0.0) as usize) % 4) as u8; // Pine/Oak hanno varianti 0..3
-                    let sc = 1.08 + rnd(&mut seed) * 0.32 + dense * 0.06;
+                    let sc = 1.10 + rnd(&mut seed) * 0.34 + dense * 0.08;
                     let kind = if rnd(&mut seed) < d.pines { Kind::Pine(var) } else { Kind::Oak(var) };
                     add.push(Sprite { kind, offset: side * off, scale: sc });
 
-                    if i % 2 == 0 {
-                        let off2 = 2.2 + rnd(&mut seed) * 1.4;
+                    // seconda fila quasi sempre presente per infittire il tunnel
+                    if i % 2 == 0 || rnd(&mut seed) < 0.35 {
+                        let off2 = 2.05 + rnd(&mut seed) * 1.25;
                         let var2 = ((i / 3 + 1 + (side > 0.0) as usize) % 4) as u8;
-                        let sc2 = 0.95 + rnd(&mut seed) * 0.45;
+                        let sc2 = 0.98 + rnd(&mut seed) * 0.48;
                         let kind2 = if rnd(&mut seed) < d.pines * 0.8 { Kind::Pine(var2) } else { Kind::Oak(var2) };
                         add.push(Sprite { kind: kind2, offset: side * off2, scale: sc2 });
                     }
-                    if i % 3 == 0 {
-                        add.push(Sprite { kind: Kind::Bush, offset: side * (1.18 + rnd(&mut seed) * 0.35), scale: 0.95 + rnd(&mut seed) * 0.45 });
+                    if i % 2 == 0 {
+                        add.push(Sprite { kind: Kind::Bush, offset: side * (1.16 + rnd(&mut seed) * 0.32), scale: 1.0 + rnd(&mut seed) * 0.50 });
                     }
-                    if i % 4 == 1 {
-                        add.push(Sprite { kind: Kind::Tuft, offset: side * (1.10 + rnd(&mut seed) * 0.22), scale: 0.9 + rnd(&mut seed) * 0.5 });
+                    // ciuffi/cespugli bassi al ciglio: piu' frequenti per senso di velocita'
+                    if i % 2 == 1 || rnd(&mut seed) < 0.30 {
+                        add.push(Sprite { kind: Kind::Tuft, offset: side * (1.08 + rnd(&mut seed) * 0.18), scale: 0.95 + rnd(&mut seed) * 0.55 });
+                    }
+                    if i % 3 == 0 {
+                        add.push(Sprite { kind: Kind::Bush, offset: side * (1.32 + rnd(&mut seed) * 0.40), scale: 0.75 + rnd(&mut seed) * 0.40 });
                     }
                 }
                 self.segs[i].sprites = add;
@@ -5650,7 +5690,7 @@ fn sprite_geom(a: &Atlas, s: &Sprite) -> (Rect, f32, f32, f32) {
     let sc = s.scale;
     match s.kind {
         Kind::Pole => (a.pole, 75.0 * sc, 1500.0 * sc, 0.0),
-        Kind::Sign(_) => (a.sign, 760.0 * sc, 1330.0 * sc, 0.0),
+        Kind::Sign(_) => (a.sign, 880.0 * sc, 1520.0 * sc, 0.0),
         Kind::Pine(v) => (a.pine[v as usize % a.pine.len()], 1745.0 * sc, 3200.0 * sc, 1500.0 * sc),
         Kind::Oak(v) => (a.oak[v as usize % a.oak.len()], 2080.0 * sc, 2600.0 * sc, 2100.0 * sc),
         Kind::Bush => (a.bush, 832.0 * sc, 520.0 * sc, 800.0 * sc),
@@ -5660,9 +5700,9 @@ fn sprite_geom(a: &Atlas, s: &Sprite) -> (Rect, f32, f32, f32) {
         Kind::Cone => (a.cone, 420.0 * sc, 560.0 * sc, 340.0 * sc),
         Kind::Barrier => (a.barrier, 1000.0 * sc, 500.0 * sc, 900.0 * sc),
         Kind::Crate(v) => (a.crates[v as usize % a.crates.len()], 480.0 * sc, 384.0 * sc, 420.0 * sc),
-        Kind::Warn(k) => (a.warn[k as usize % a.warn.len()], 720.0 * sc, 1260.0 * sc, 0.0),
+        Kind::Warn(k) => (a.warn[k as usize % a.warn.len()], 830.0 * sc, 1450.0 * sc, 0.0),
         Kind::Lighthouse => (a.lighthouse, 860.0 * sc, 4300.0 * sc, 980.0 * sc),
-        Kind::Board(k) => (a.boards[k as usize % a.boards.len()], 760.0 * sc, 1260.0 * sc, 0.0),
+        Kind::Board(k) => (a.boards[k as usize % a.boards.len()], 880.0 * sc, 1460.0 * sc, 0.0),
         Kind::Waterfall(v) => (a.waterfalls[v as usize % a.waterfalls.len()], 1100.0 * sc, 1800.0 * sc, 420.0 * sc),
         Kind::Dune(v) => (a.dunes[v as usize % a.dunes.len()], 3600.0 * sc, 1700.0 * sc, 0.0),
         Kind::Camel(_) => (a.camels[0], 1250.0 * sc, 1150.0 * sc, 1100.0 * sc),
@@ -7364,7 +7404,13 @@ impl Game {
 
         let kmh = (self.speed / MAX_SPEED * 280.0).round() as i32;
         draw_rectangle(4.0, 4.0, 340.0, 150.0, Color::new(0.0, 0.0, 0.0, 0.38));
-        text_shadow(&format!("{} km/h", kmh), 12.0, 30.0, 32.0, WHITE);
+        // tachimetro digitale ad alto contrasto + marcia in evidenza (stile arcade)
+        draw_rectangle(8.0, 8.0, 132.0, 36.0, Color::new(0.0, 0.0, 0.0, 0.58));
+        draw_rectangle(8.0, 8.0, 4.0, 36.0, rgb(230, 60, 40));
+        text_shadow(&format!("{:>3}", kmh), 18.0, 35.0, 34.0, WHITE);
+        text_shadow("KM/H", 86.0, 34.0, 16.0, rgb(255, 200, 70));
+        draw_rectangle(146.0, 8.0, 38.0, 36.0, Color::new(0.0, 0.0, 0.0, 0.62));
+        text_shadow(&format!("G{}", self.gear), 152.0, 35.0, 26.0, rgb(255, 206, 56));
         // mostra meteo in evoluzione (corrente -> prossimo)
         let next_name = if self.level < LEVEL_COUNT { weather_from_idx(LEVELS[self.level].weather).name() } else { self.weather.name() };
         let wx = format!("Meteo: {} -> {}  ({:.0}%)", self.weather.name(), next_name, self.dyn_weather.blend * 100.0);
@@ -7519,6 +7565,13 @@ impl Game {
         yy += 24.0;
         let ccol = if self.credits == 0 { rgb(255, 90, 80) } else { rgb(150, 235, 255) };
         right(&format!("CREDITI {}", self.credits), yy, 20.0, ccol);
+        yy += 24.0;
+        // badge d'inseguimento: lampeggio rosso/blu, due rettangoli
+        let pulse = (self.time * 7.0).sin() > 0.0;
+        draw_rectangle(rx - 149.0, yy - 5.0, 22.0, 20.0, Color::new(0.0, 0.0, 0.0, 0.65));
+        draw_rectangle(rx - 148.0, yy - 4.0, 10.0, 18.0, if pulse { rgb(255, 60, 55) } else { rgb(170, 55, 65) });
+        draw_rectangle(rx - 138.0, yy - 4.0, 10.0, 18.0, if pulse { rgb(65, 65, 175) } else { rgb(55, 115, 255) });
+        right("HOT PURSUIT", yy + 12.0, 16.0, rgb(255, 210, 90));
 
         if self.cp_flash > 0.0 {
             let a = (self.cp_flash / 0.6).min(1.0);
@@ -7765,6 +7818,15 @@ impl Game {
                 mix(env.sky_mid, env.fog, sstep(0.0, 1.0, (t - 0.55) / 0.45).powf(1.3))
             };
             draw_rectangle(0.0, i as f32 * bhh, w, bhh + 1.0, c);
+        }
+
+        // tramonto a piu' strati: bagliore caldo che sfuma nella foschia dell'orizzonte
+        let dusk = env.sun * (env.light - 0.30).clamp(0.0, 1.0);
+        if dusk > 0.02 {
+            let glow = mix(env.sky_mid, rgb(255, 122, 54), 0.55);
+            for &(y0, y1, a) in [(0.40f32, 0.22f32, 0.18f32), (0.56, 0.26, 0.26), (0.74, 0.26, 0.22)].iter() {
+                draw_rectangle(0.0, hh * y0, w, hh * y1, Color::new(glow.r, glow.g, glow.b, a * dusk));
+            }
         }
 
         // stelle
@@ -8636,6 +8698,33 @@ impl Game {
                 (p.x2 + p.w2 * a, p.y2 - p.w2 * h2 * ha),
                 col,
             );
+            // stratificazione rocciosa orizzontale (stile NFS anni '90)
+            let bands = 4 + (k as i32);
+            for s in 0..bands {
+                let t0 = (s as f32 + 0.15 + 0.25 * hash2(idx as u32, 200 + s as u32 + k as u32 * 10)) / bands as f32;
+                let t1 = (t0 + 0.06).min(0.98);
+                let ha0 = lerp(ha, hb, t0);
+                let ha1 = lerp(ha, hb, t1);
+                let aa0 = lerp(a, b, t0);
+                let aa1 = lerp(a, b, t1);
+                let dark_band = mix(shade(col, 0.72), fogc, f);
+                quad(
+                    (p.x1 + p.w1 * aa0, p.y1 - p.w1 * h1 * ha0),
+                    (p.x1 + p.w1 * aa1, p.y1 - p.w1 * h1 * ha1),
+                    (p.x2 + p.w2 * aa1, p.y2 - p.w2 * h2 * ha1),
+                    (p.x2 + p.w2 * aa0, p.y2 - p.w2 * h2 * ha0),
+                    dark_band,
+                );
+            }
+            // crepe diagonali leggere
+            if hash2(idx as u32, 300 + k as u32) > 0.45 {
+                let t = 0.2 + 0.6 * hash2(idx as u32, 310 + k as u32);
+                let x0 = lerp(p.x1 + p.w1 * lerp(a, b, t), p.x2 + p.w2 * lerp(a, b, t), 0.1);
+                let y0 = lerp(p.y1 - p.w1 * h1 * lerp(ha, hb, t), p.y2 - p.w2 * h2 * lerp(ha, hb, t), 0.1);
+                let x1 = lerp(p.x1 + p.w1 * lerp(a, b, t + 0.08), p.x2 + p.w2 * lerp(a, b, t + 0.08), 0.85);
+                let y1 = lerp(p.y1 - p.w1 * h1 * lerp(ha, hb, t + 0.18), p.y2 - p.w2 * h2 * lerp(ha, hb, t + 0.18), 0.85);
+                draw_line(x0, y0, x1, y1, 1.0, Color::new(0.12, 0.10, 0.08, 0.18 * (1.0 - f)));
+            }
         }
         // pianoro oltre la cresta, fino al bordo dello schermo
         let (c1, c2) = (p.x1 + p.w1 * 3.10, p.x2 + p.w2 * 3.10);
@@ -8645,15 +8734,20 @@ impl Game {
             quad((c1, t1), (w.max(c1), t1), (w.max(c1), t2), (c2, t2), top);
             quad((c1, t1), (w.max(c1), t1), (w.max(c1), p.y1), (c1, p.y1), top);
         }
-        // cespugli aggrappati al pendio
-        if idx % 3 == 0 {
+        // cespugli aggrappati al pendio (piu' fitti per senso di velocita')
+        if idx % 2 == 0 {
             let r = hash2(idx as u32, 71);
-            let k = if r > 0.5 { 1 } else { 2 };
+            let k = if r > 0.66 { 1 } else if r > 0.33 { 2 } else { 0 };
             let (a, ha) = prof[k];
-            let rad = (p.w1 * (0.07 + 0.09 * hash2(idx as u32, 72))).max(1.0);
+            let base = (p.w1 * (0.06 + 0.08 * hash2(idx as u32, 72))).max(1.0);
             let (bx, by) = (p.x1 + p.w1 * a, p.y1 - p.w1 * h1 * ha);
-            draw_circle(bx, by, rad, mix(rgb(58, 82, 42), fogc, f));
-            draw_circle(bx - rad * 0.25, by - rad * 0.35, rad * 0.6, mix(rgb(96, 118, 58), fogc, f));
+            draw_circle(bx, by, base, mix(rgb(52, 76, 38), fogc, f));
+            draw_circle(bx - base * 0.25, by - base * 0.35, base * 0.65, mix(rgb(90, 118, 56), fogc, f));
+            // secondo cespuglio vicino per infittire il ciglio
+            let bbx = bx + base * (0.9 + 0.4 * hash2(idx as u32, 73));
+            let bby = by + base * 0.15;
+            draw_circle(bbx, bby, base * 0.75, mix(rgb(44, 70, 34), fogc, f));
+            draw_circle(bbx + base * 0.15, bby - base * 0.25, base * 0.45, mix(rgb(104, 136, 66), fogc, f));
         }
     }
 
@@ -9141,7 +9235,9 @@ impl Game {
                 env.rumble_b
             };
             let rumble = mix(mix(rumble0, rgb(226, 230, 236), snowc * 0.75), fogc, f);
-            let lane = mix(env.lane, fogc, f);
+            // segnaletica piu' luminosa quando la strada curva, per leggerla in anticipo
+            let curve_boost = seg.curve.abs().min(6.0) / 6.0;
+            let lane = mix(mix(env.lane, WHITE, 0.18 + 0.28 * curve_boost), fogc, f * (0.85 - 0.15 * curve_boost));
 
             match seg.feat {
                 0 => {
@@ -9302,7 +9398,7 @@ impl Game {
             }
 
             // tracce di gomme
-            let tm = (0.05 + 0.08 * noise(idx as i32, 5, 3)) * (1.0 - f);
+            let tm = (0.08 + 0.10 * noise(idx as i32, 5, 3)) * (1.0 - f);
             for &(a, b) in [(-0.68f32, -0.36f32), (0.36f32, 0.68f32)].iter() {
                 quad(
                     (p.x1 + a * p.w1, p.y1),
@@ -9311,6 +9407,49 @@ impl Game {
                     (p.x2 + a * p.w2, p.y2),
                     Color::new(0.0, 0.0, 0.0, tm),
                 );
+            }
+
+            // grana/crepe asfalto procedurali (piu' leggere in lontananza)
+            if n < 72 && !volcano && !is_walled_dirt(&LEVELS[self.level - 1]) {
+                let near = 1.0 - n as f32 / 72.0;
+                let h1 = hash2(idx as u32, 41);
+                let h2 = hash2(idx as u32, 43);
+                let h3 = hash2(idx as u32, 47);
+                // toppa rappezzata piu' scura
+                if h1 > 0.72 {
+                    let a0 = -0.82 + h2 * 0.95;
+                    let b0 = a0 + 0.18 + h3 * 0.26;
+                    let y0 = 0.15 + h3 * 0.20;
+                    let y1 = y0 + 0.35 + h2 * 0.35;
+                    quad(
+                        (lerp(p.x1, p.x2, y0) + a0 * lerp(p.w1, p.w2, y0), lerp(p.y1, p.y2, y0)),
+                        (lerp(p.x1, p.x2, y0) + b0 * lerp(p.w1, p.w2, y0), lerp(p.y1, p.y2, y0)),
+                        (lerp(p.x1, p.x2, y1) + b0 * lerp(p.w1, p.w2, y1), lerp(p.y1, p.y2, y1)),
+                        (lerp(p.x1, p.x2, y1) + a0 * lerp(p.w1, p.w2, y1), lerp(p.y1, p.y2, y1)),
+                        Color::new(0.0, 0.0, 0.0, 0.11 * near),
+                    );
+                }
+                // crepe/giunte irregolari
+                for k in 0..3 {
+                    let kk = k as f32;
+                    let x0 = -0.78 + hash2(idx as u32, 51 + k) * 1.45;
+                    let x1 = x0 + (hash2(idx as u32, 61 + k) - 0.5) * 0.55;
+                    let y0 = kk * 0.28 + hash2(idx as u32, 71 + k) * 0.10;
+                    let y1 = y0 + 0.22 + hash2(idx as u32, 81 + k) * 0.18;
+                    let ccol = if hash2(idx as u32, 91 + k) > 0.5 {
+                        Color::new(0.02, 0.02, 0.02, 0.26 * near)
+                    } else {
+                        Color::new(0.95, 0.95, 0.92, 0.10 * near)
+                    };
+                    draw_line(
+                        lerp(p.x1, p.x2, y0) + x0 * lerp(p.w1, p.w2, y0),
+                        lerp(p.y1, p.y2, y0),
+                        lerp(p.x1, p.x2, y1) + x1 * lerp(p.w1, p.w2, y1),
+                        lerp(p.y1, p.y2, y1),
+                        (0.8 + hash2(idx as u32, 101 + k) * 0.8).max(0.6),
+                        ccol,
+                    );
+                }
             }
 
             // asfalto bagnato lucido
@@ -9350,10 +9489,10 @@ impl Game {
             };
             for &sgn in [-1.0f32, 1.0f32].iter() {
                 quad(
-                    (p.x1 + sgn * 0.895 * p.w1, p.y1),
-                    (p.x1 + sgn * 0.935 * p.w1, p.y1),
-                    (p.x2 + sgn * 0.935 * p.w2, p.y2),
-                    (p.x2 + sgn * 0.895 * p.w2, p.y2),
+                    (p.x1 + sgn * 0.880 * p.w1, p.y1),
+                    (p.x1 + sgn * 0.945 * p.w1, p.y1),
+                    (p.x2 + sgn * 0.945 * p.w2, p.y2),
+                    (p.x2 + sgn * 0.880 * p.w2, p.y2),
                     edge_col,
                 );
             }
@@ -9378,8 +9517,8 @@ impl Game {
                 }
             }
             if alt && !ridge && !volcano && !ocean && !is_walled_dirt(&LEVELS[self.level - 1]) {
-                let l1 = p.w1 * 0.03;
-                let l2 = p.w2 * 0.03;
+                let l1 = p.w1 * 0.042;
+                let l2 = p.w2 * 0.042;
                 quad((p.x1 - l1, p.y1), (p.x1 + l1, p.y1), (p.x2 + l2, p.y2), (p.x2 - l2, p.y2), lane);
             }
 
@@ -9648,6 +9787,10 @@ impl Game {
                     continue;
                 }
                 let (base_src, ww, wh, _) = sprite_geom(a, s);
+                // cartelli e avvisi restano leggibili anche in curva e nella foschia
+                let is_sign = matches!(s.kind, Kind::Sign(_) | Kind::Warn(_) | Kind::Board(_));
+                let curve_k = seg.curve.abs().min(6.0) / 6.0;
+                let alpha = if is_sign { (1.0 - f * (0.62 - 0.16 * curve_k)).clamp(0.0, 1.0) } else { 1.0 - f };
                 let camel_ph = self.camel_phase(s, idx);
                 let src = match s.kind {
                     Kind::Camel(_) => a.camels[(camel_ph as usize) % a.camels.len()],
@@ -9671,6 +9814,10 @@ impl Game {
                 let cone = if (so - self.player_x).abs() < 0.9 + 0.06 * n as f32 { 1.0 } else { 0.4 };
                 let k = (env.light + env.lights * lit * cone * 0.9).min(1.0);
                 let mut tint = Color::new(k * env.amb.r, k * env.amb.g, k * env.amb.b, alpha);
+                if is_sign {
+                    let b = 0.88 + 0.12 * curve_k;
+                    tint = Color::new(tint.r.max(b), tint.g.max(b), tint.b.max(b), alpha);
+                }
                 // dune e cammelli si dissolvono nella foschia dell'orizzonte
 if matches!(s.kind, Kind::Dune(_) | Kind::Camel(_)) {
     let t = n as f32 / DRAW_DIST as f32;
@@ -10500,6 +10647,10 @@ if let Kind::Waterfall(v) = s.kind {
                 tint,
                 DrawTextureParams { dest_size: Some(vec2(dw, dh)), ..Default::default() },
             );
+            // una volante di pattuglia nel traffico (solo rendering, nessuna modifica alla fisica)
+            if ci == 0 && dw > 5.0 && f < 0.85 {
+                police_lights(x, by - dh * 0.94, dw, alpha, self.time);
+            }
 
             if is_valley_level(&LEVELS[self.level - 1]) {
                 for k in 0..4 {
@@ -10930,6 +11081,9 @@ if let Kind::Waterfall(v) = s.kind {
                 tint,
                 DrawTextureParams { dest_size: Some(vec2(cw, ch)), ..Default::default() },
             );
+            if ci == 0 && cw > 5.0 {
+                police_lights(xx, by - ch * 0.98, cw, fade, self.time);
+            }
             let la = (0.45 + 0.55 * (1.0 - t)) * fade;
             for &side in [-1.0f32, 1.0f32].iter() {
                 let lx = xx + side * cw * 0.31;
@@ -11011,13 +11165,15 @@ if let Kind::Waterfall(v) = s.kind {
 
         let kmh = (self.speed / MAX_SPEED * 280.0).round() as i32;
         let txt = format!("{}", kmh);
-        let fs = r * 0.55;
+        let fs = r * 0.62;
         let d = measure_text(&txt, None, fs as u16, 1.0);
+        draw_rectangle(cx - d.width * 0.5 - 6.0, cy - r * 0.86, d.width + 12.0, r * 0.72, Color::new(0.0, 0.0, 0.0, 0.55));
         text_shadow(&txt, cx - d.width * 0.5, cy - r * 0.22, fs, WHITE);
         let unit = "KM/H";
         let du = measure_text(unit, None, 18, 1.0);
         text_shadow(unit, cx - du.width * 0.5, cy - r * 0.06, 18.0, rgb(180, 220, 255));
-        text_shadow(&format!("G{}", self.gear), cx - r * 0.78, cy - r * 0.06, 22.0, rgb(255, 210, 60));
+        draw_rectangle(cx - r * 0.88, cy - r * 0.38, r * 0.42, r * 0.34, Color::new(0.0, 0.0, 0.0, 0.65));
+        text_shadow(&format!("G{}", self.gear), cx - r * 0.80, cy - r * 0.10, r * 0.28, rgb(255, 206, 56));
     }
 }
 
