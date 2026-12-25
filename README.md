@@ -28,10 +28,10 @@ cargo test
 
 - # XJ RACER: APEX HORIZON
 
-Pseudo-3D arcade racing game written in **Rust** with **macroquad**, featuring dynamic weather, day/night transitions, progression up to **57 levels**, and the final *Apex finale* stage.
+Pseudo-3D arcade racing game written in **Rust** with **macroquad**, featuring dynamic weather, day/night transitions, progression up to **59 levels**, and the final *Apex finale* stage.
 
 ## Key Features
-- **57-level** campaign across diverse environments (mountains, coast, forests, lakes, windy plateaus, Roman aqueduct ruins, night desert with aurora, Tuscan hills at dawn, red sands/abandoned mines, and *Apex finale*).
+- **59-level** campaign across diverse environments (mountains, coast, forests, lakes, windy plateaus, Roman aqueduct ruins, night desert with aurora, Tuscan hills at dawn, red sands/abandoned mines, and *Apex finale*).
 - Dynamic weather, atmospheric effects, and level-specific details.
 - Main menu with progress/save support, game start, and exit.
 
